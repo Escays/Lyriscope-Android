@@ -22,12 +22,15 @@ public final class NativeMetadataRegression {
         check(NativeTrackIdentity.canonicalUri("spotify:episode:35xfPPSPHG42a8MSoHBymZ").isEmpty(), "episode not queried as song");
         check(NativeTrackIdentity.normalizedIsrc("JPP302400443 unexpected").isEmpty(), "untrusted external id rejected");
         LyricsProviderSettings.Snapshot settings = new LyricsProviderSettings(null).snapshot();
-        LyricsResult cached = new LyricsResult(List.of(new LyricsLine(0, 1000, "test", List.of())), "OpenLyrics", "", true)
+        LyricsResult cachedLine = new LyricsResult(List.of(new LyricsLine(0, 1000, "test", List.of())), "LRCLIB", "", false)
+            .withSelection("lrclib", settings.cacheKeyForProvider("lrclib"));
+        LyricsResult cachedKaraoke = new LyricsResult(List.of(new LyricsLine(0, 1000, "test", List.of())), "OpenLyrics", "", true)
             .withSelection("open-lyrics", settings.cacheKeyForProvider("open-lyrics"));
-        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached, settings, ""), "no repeated lookup before ISRC");
-        check(LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached, settings, "JPP302400443"), "late ISRC rechecks cached karaoke");
-        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached.withMetadata("JPP302400443", "35xfPPSPHG42a8MSoHBymZ"), settings, "JPP302400443"), "checked identity does not repeatedly recheck");
-        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cached.withSelection("open-lyrics", "manual"), settings, "JPP302400443"), "manual selection preserved");
+        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cachedLine, settings, ""), "no repeated lookup before ISRC");
+        check(LyricsProviderSelectionPlan.shouldRecheckCachedResult(cachedLine, settings, "JPP302400443"), "late ISRC rechecks cached non-karaoke");
+        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cachedKaraoke, settings, "JPP302400443"), "cached karaoke does not needlessly recheck");
+        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cachedLine.withMetadata("JPP302400443", "35xfPPSPHG42a8MSoHBymZ"), settings, "JPP302400443"), "checked identity does not repeatedly recheck");
+        check(!LyricsProviderSelectionPlan.shouldRecheckCachedResult(cachedLine.withSelection("lrclib", "manual"), settings, "JPP302400443"), "manual selection preserved");
         // An asynchronous lookup for A must not revert a newer committed song B.
         java.lang.reflect.Field latest = NowPlayingService.class.getDeclaredField("latestSnapshot");
         latest.setAccessible(true);
@@ -63,18 +66,6 @@ public final class NativeMetadataRegression {
         NowPlayingService.publishEmbeddedSnapshot(unknown);
         android.os.Handler.drain();
         check(NowPlayingService.getLatestSnapshot() == unknown && unknown.isrc.isEmpty(), "missing ID never inherits ISRC by matching title/artist/album");
-        if (args.length == 2) {
-            JSONObject response = new JSONObject(Files.readString(Path.of(args[0]))).getJSONObject("data");
-            JSONObject base = new JSONObject(Files.readString(Path.of(args[1])));
-            List<LyricsLine> lines = new ArrayList<>();
-            for (String line : base.getString("plainLyrics").split("\n")) lines.add(new LyricsLine(0, 0, line, List.of()));
-            TrackSnapshot track = new TrackSnapshot("UNDEAD", "YOASOBI", "THE BOOK for,", "com.spotify.music", "spotify:track:35xfPPSPHG42a8MSoHBymZ", "JPP302400443", 182702, 0, 1, 1f, false, null, "");
-            SyncDataApplier.ApplyResult result = SyncDataApplier.applyWithDiagnostics(lines, response.getJSONObject("syncData"), track, "lrclib", base.getLong("id"));
-            check(result.lines.size() == 104, "UNDEAD exact source timing application: " + result.diagnostics);
-            long syllables = result.lines.stream().mapToLong(line -> line.syllables.size()).sum();
-            check(syllables > 800, "UNDEAD timed syllables populated");
-            System.out.println("PUBLIC UNDEAD APPLY PASS: 104 lines / " + syllables + " timed syllables / " + response.getInt("syncPoints") + " sync points");
-        }
         System.out.println("NATIVE IDENTITY + LATE ISRC CACHE REGRESSIONS PASS");
     }
     static TrackSnapshot snapshot(String uri, long position) {

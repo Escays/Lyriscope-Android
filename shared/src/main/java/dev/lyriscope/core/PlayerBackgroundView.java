@@ -1,5 +1,6 @@
 package dev.lyriscope.core;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
@@ -16,6 +17,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
+import android.view.animation.PathInterpolator;
 
 import java.util.Random;
 import java.lang.ref.WeakReference;
@@ -42,8 +44,20 @@ public final class PlayerBackgroundView extends View {
     /** Crossfade used when the per-song colour changes, matching the sheet's track animation. */
     private static final long STABLE_COLOR_FADE_MS = 300L;
     private int stableSolidColor;
+    private int stableSolidBottomColor;
     private int stablePreviousColor;
+    private int stablePreviousBottomColor;
     private long stableColorSetAtMs;
+    private LinearGradient stableGradientShader;
+    private int stableGradientTop;
+    private int stableGradientBottom;
+    private int stableGradientHeight = -1;
+    private boolean singAlongImmersive;
+    private float singAlongDimProgress;
+    private ValueAnimator singAlongDimAnimator;
+    private LinearGradient singAlongScrimShader;
+    private int singAlongScrimHeight = -1;
+    private int singAlongScrimTopAlpha = -1;
 
     private AiLyricsSettings.BackgroundSettings backgroundSettings =
             new AiLyricsSettings.BackgroundSettings(AiLyricsSettings.BACKGROUND_MODE_GRADIENT, 30, 20, false, false, "#1e3a8a",
@@ -145,12 +159,24 @@ public final class PlayerBackgroundView extends View {
      * background mode, which is how the user returns to their previous style.
      */
     void setStableSolidColor(int color) {
-        int next = color == 0 ? 0 : (color | 0xff000000);
-        if (next == stableSolidColor) {
+        setStableSolidGradient(color, color);
+    }
+
+    /**
+     * Draws either a flat colour (when top == bottom) or a smooth vertical gradient (top darker,
+     * bottom lighter, matching Spotify's native lyrics sheet). Zero hands drawing back to the
+     * configured background mode.
+     */
+    void setStableSolidGradient(int topColor, int bottomColor) {
+        int nextTop = topColor == 0 ? 0 : (topColor | 0xff000000);
+        int nextBottom = bottomColor == 0 ? nextTop : (bottomColor | 0xff000000);
+        if (nextTop == stableSolidColor && nextBottom == stableSolidBottomColor) {
             return;
         }
         stablePreviousColor = stableSolidColor;
-        stableSolidColor = next;
+        stablePreviousBottomColor = stableSolidBottomColor;
+        stableSolidColor = nextTop;
+        stableSolidBottomColor = nextBottom;
         stableColorSetAtMs = android.os.SystemClock.uptimeMillis();
         invalidate();
     }
@@ -159,11 +185,47 @@ public final class PlayerBackgroundView extends View {
         return stableSolidColor;
     }
 
+    int stableSolidBottomColor() {
+        return stableSolidBottomColor;
+    }
+
+    /** Smoothly dims the background into Spotify's immersive sing-along palette while preserving hue. */
+    void setSingAlongImmersive(boolean active) {
+        if (singAlongImmersive == active
+                && (singAlongDimAnimator == null || !singAlongDimAnimator.isRunning())) {
+            return;
+        }
+        singAlongImmersive = active;
+        if (singAlongDimAnimator != null) {
+            singAlongDimAnimator.cancel();
+            singAlongDimAnimator = null;
+        }
+        float target = active ? 1f : 0f;
+        if (!isAttachedToWindow() || backgroundSettings.reduceMotion) {
+            singAlongDimProgress = target;
+            invalidate();
+            return;
+        }
+        ValueAnimator animator = ValueAnimator.ofFloat(singAlongDimProgress, target);
+        animator.setDuration(active ? 420L : 320L);
+        animator.setInterpolator(new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f));
+        animator.addUpdateListener(anim -> {
+            singAlongDimProgress = (Float) anim.getAnimatedValue();
+            postInvalidateOnAnimation();
+        });
+        singAlongDimAnimator = animator;
+        animator.start();
+    }
+
     @Override
     protected void onDetachedFromWindow() {
         artworkGeneration++;
         if (cancelArtworkPreparation != null) cancelArtworkPreparation.run();
         cancelArtworkPreparation = null;
+        if (singAlongDimAnimator != null) {
+            singAlongDimAnimator.cancel();
+            singAlongDimAnimator = null;
+        }
         removeCallbacks(animationTick);
         super.onDetachedFromWindow();
     }
@@ -184,17 +246,24 @@ public final class PlayerBackgroundView extends View {
         double seconds = (now - animationStartMs) / 1000.0;
 
         String mode = backgroundSettings.mode;
+        boolean drewSolid = false;
         if (stableSolidColor != 0) {
             drawStableSolid(canvas, width, height, now);
+            drewSolid = true;
         } else if (AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(mode)) {
             drawSolid(canvas, width, height);
+            drewSolid = true;
         } else if (AiLyricsSettings.BACKGROUND_MODE_BLUR_GRADIENT.equals(mode)) {
             drawBlurGradient(canvas, width, height, seconds);
         } else {
             drawAlbumGradient(canvas, width, height, seconds);
         }
 
-        if (backgroundSettings.noise) {
+        if (!drewSolid && singAlongDimProgress > 0.001f) {
+            drawSingAlongScrim(canvas, width, height, singAlongDimProgress);
+        }
+
+        if (!drewSolid && backgroundSettings.noise) {
             drawNoise(canvas, width, height);
         }
 
@@ -297,13 +366,41 @@ public final class PlayerBackgroundView extends View {
                     (now - stableColorSetAtMs) / (float) STABLE_COLOR_FADE_MS));
         }
         float eased = progress * progress * (3f - 2f * progress);
-        int color = blendColor(stablePreviousColor == 0 ? stableSolidColor : stablePreviousColor,
+        int topColor = blendColor(stablePreviousColor == 0 ? stableSolidColor : stablePreviousColor,
                 stableSolidColor, eased);
-        paint.setShader(null);
+        int targetBottom = stableSolidBottomColor == 0 ? stableSolidColor : stableSolidBottomColor;
+        int prevBottom = stablePreviousBottomColor == 0
+                ? (stablePreviousColor == 0 ? targetBottom : stablePreviousColor)
+                : stablePreviousBottomColor;
+        int bottomColor = blendColor(prevBottom, targetBottom, eased);
+        if (singAlongDimProgress > 0.001f) {
+            boolean hasGradient = topColor != bottomColor;
+            topColor = dimColorForSingAlong(topColor, singAlongDimProgress, false);
+            bottomColor = hasGradient
+                    ? dimColorForSingAlong(bottomColor, singAlongDimProgress, true)
+                    : topColor;
+        }
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(color);
         paint.setAlpha(255);
+        if (topColor == bottomColor) {
+            paint.setShader(null);
+            paint.setColor(topColor);
+        } else {
+            if (stableGradientShader == null || stableGradientTop != topColor
+                    || stableGradientBottom != bottomColor || stableGradientHeight != height) {
+                stableGradientShader = new LinearGradient(
+                        0f, 0f, 0f, height,
+                        topColor, bottomColor,
+                        Shader.TileMode.CLAMP
+                );
+                stableGradientTop = topColor;
+                stableGradientBottom = bottomColor;
+                stableGradientHeight = height;
+            }
+            paint.setShader(stableGradientShader);
+        }
         canvas.drawRect(0f, 0f, width, height, paint);
+        paint.setShader(null);
         if (progress < 1f) {
             removeCallbacks(animationTick);
             postDelayed(animationTick, 16L);
@@ -321,9 +418,58 @@ public final class PlayerBackgroundView extends View {
 
     private void drawSolid(Canvas canvas, int width, int height) {
         paint.setShader(null);
-        paint.setColor(parseHexColor(backgroundSettings.solidColor, Color.rgb(30, 58, 138)));
+        int color = parseHexColor(backgroundSettings.solidColor, Color.rgb(30, 58, 138));
+        if (singAlongDimProgress > 0.001f) {
+            color = dimColorForSingAlong(color, singAlongDimProgress, false);
+        }
+        paint.setColor(color);
         paint.setAlpha(255);
         canvas.drawRect(0f, 0f, width, height, paint);
+    }
+
+    /**
+     * Darkens a solid or artwork-derived colour into Spotify's sing-along dark mood (~54% value
+     * retention, matching Spotify's #4D3A40 -> #281D21 ratio) while preserving its hue and chroma
+     * so dimmed covers stay rich rather than collapsing to black.
+     */
+    private static int dimColorForSingAlong(int color, float progress, boolean lighterBottom) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(color, hsv);
+        float baseVal = hsv[2];
+        // Keep natural saturation intact (with a very slight lift on muted tints) so the dark
+        // background clearly retains the song's colour identity like Spotify's native SingAlong.
+        float sat = Math.min(1f, hsv[1] * (hsv[1] < 0.35f ? 1.05f : 0.96f));
+        float factor = lighterBottom ? 0.56f : 0.54f;
+        float minVal = lighterBottom ? 0.165f : 0.15f;
+        float maxVal = lighterBottom ? 0.27f : 0.24f;
+        float targetVal = Math.max(minVal, Math.min(maxVal, baseVal * factor));
+        // Still provide a noticeable dim if the starting cover colour was already fairly dark.
+        targetVal = Math.min(targetVal, Math.max(0.115f, baseVal * 0.66f));
+        hsv[1] = Math.max(0f, Math.min(1f, sat));
+        hsv[2] = targetVal;
+        int darkTarget = Color.HSVToColor(255, hsv);
+        return blendColor(color, darkTarget, progress);
+    }
+
+    private void drawSingAlongScrim(Canvas canvas, int width, int height, float progress) {
+        int topAlpha = Math.round(108f * clamp01(progress));
+        int bottomAlpha = Math.round(126f * clamp01(progress));
+        if (singAlongScrimShader == null || singAlongScrimHeight != height
+                || singAlongScrimTopAlpha != topAlpha) {
+            singAlongScrimShader = new LinearGradient(
+                    0f, 0f, 0f, height,
+                    Color.argb(topAlpha, 8, 8, 12),
+                    Color.argb(bottomAlpha, 6, 6, 10),
+                    Shader.TileMode.CLAMP
+            );
+            singAlongScrimHeight = height;
+            singAlongScrimTopAlpha = topAlpha;
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setShader(singAlongScrimShader);
+        paint.setAlpha(255);
+        canvas.drawRect(0f, 0f, width, height, paint);
+        paint.setShader(null);
     }
 
     private static final String FLUID_AGSL_SRC =

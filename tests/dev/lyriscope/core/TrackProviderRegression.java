@@ -5,10 +5,10 @@ public final class TrackProviderRegression {
         Map<String, LyricsProviderSettings.ProviderConfig> configs = new LinkedHashMap<>();
         for (var provider : LyricsProviderSettings.PROVIDERS) configs.put(provider.id,
                 new LyricsProviderSettings.ProviderConfig(provider, provider.defaultEnabled, false, true, false));
-        var automatic = new LyricsProviderSettings.Snapshot(new ArrayList<>(configs.keySet()), configs, true, true);
+        var automatic = new LyricsProviderSettings.Snapshot(new ArrayList<>(configs.keySet()), configs, true);
         for (var provider : LyricsProviderSettings.PROVIDERS) {
             var selected = automatic.withSelectedProvider(provider.id);
-            var plan = LyricsProviderSelectionPlan.create(selected, Set.of("lrclib", "open-lyrics"));
+            var plan = LyricsProviderSelectionPlan.create(selected);
             if (plan.providers.size() != 1 || !plan.providers.get(0).provider.id.equals(provider.id)) throw new AssertionError(provider.id);
             if (plan.attempts.isEmpty() || plan.attempts.stream().anyMatch(a -> !a.config.provider.id.equals(provider.id))) throw new AssertionError("fallback escaped selection");
             if (automatic.cacheKey().equals(selected.cacheKey())) throw new AssertionError("stale cache reused");

@@ -713,12 +713,21 @@ def main():
     version = read_gradle_version()
     assets = apk_assets(os.environ.get("APK_DIR", "release-apks"))
 
-    content = ai_release_content(
-        current_tag, previous, version, commits, stat_text, assets
-    )
-    if not content:
-        content = fallback_content(current_tag, commits)
-    notes = render_notes(current_tag, previous, version, assets, content)
+    handwritten_notes = Path("docs") / f"release-notes-{current_tag}.md"
+    if handwritten_notes.is_file():
+        notes = handwritten_notes.read_text(encoding="utf-8").strip()
+        if assets and "SHA-256" not in notes:
+            notes += "\n\n### SHA-256\n" + markdown_bullets(checksum_lines(assets))
+        compare = compare_url(current_tag, previous)
+        if compare not in notes:
+            notes += f"\n\n**Full Changelog**: {compare}"
+    else:
+        content = ai_release_content(
+            current_tag, previous, version, commits, stat_text, assets
+        )
+        if not content:
+            content = fallback_content(current_tag, commits)
+        notes = render_notes(current_tag, previous, version, assets, content)
 
     metadata = {
         "tag": current_tag,

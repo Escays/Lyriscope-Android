@@ -15,7 +15,7 @@ A lyrics module for Spotify: line-synced highlighting, translation and romanisat
 | --- | --- |
 | Android | 8.0 (API 26) or newer |
 | Framework | LSPosed (Xposed API 82+), with **Spotify** in its scope |
-| Spotify | **9.2.0.2053**, 9.1.80.2221, 9.1.42.2058 |
+| Spotify | **9.2.8.2987**, 9.2.0.2053, 9.1.80.2221, 9.1.42.2058 |
 
 Spotify renames its obfuscated `p.*` classes with R8 on every release, so each supported build is registered with its own class and anchor table in
 [`SpotifyMapping.java`](spotify-module/src/main/java/dev/lyriscope/spotify/SpotifyMapping.java).

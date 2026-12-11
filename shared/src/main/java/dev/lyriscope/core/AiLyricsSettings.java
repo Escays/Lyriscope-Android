@@ -110,6 +110,8 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
     static final String BACKGROUND_MODE_SOLID = "solid-background";
     /** "跟随封面": a readable colour is taken from each cover. */
     static final String SOLID_SOURCE_AUTO = "auto";
+    /** "Spotify 原版": vivid cover extraction with a top-dark to bottom-light lyrics gradient. */
+    static final String SOLID_SOURCE_SPOTIFY = "spotify";
     /** "自定义": the stored hex, chosen from the cover's palette or typed by hand. */
     static final String SOLID_SOURCE_FIXED = "fixed";
     static final String OUTPUT_LANG_SAME_UI = "same_ui";
@@ -993,7 +995,13 @@ final class AiLyricsSettings implements SharedPreferences.OnSharedPreferenceChan
 
     static String normalizeSolidSource(String source) {
         String value = source == null ? "" : source.trim().toLowerCase(Locale.ROOT);
-        return SOLID_SOURCE_AUTO.equals(value) ? SOLID_SOURCE_AUTO : DEFAULT_SOLID_SOURCE;
+        if (SOLID_SOURCE_AUTO.equals(value)) return SOLID_SOURCE_AUTO;
+        if (SOLID_SOURCE_SPOTIFY.equals(value)) return SOLID_SOURCE_SPOTIFY;
+        return DEFAULT_SOLID_SOURCE;
+    }
+
+    static boolean isAutomaticSolidSource(String source) {
+        return SOLID_SOURCE_AUTO.equals(source) || SOLID_SOURCE_SPOTIFY.equals(source);
     }
 
     BackgroundSettings trackBackgroundSettings(String trackKey) {

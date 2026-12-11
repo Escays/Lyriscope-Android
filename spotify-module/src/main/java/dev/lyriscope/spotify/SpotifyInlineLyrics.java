@@ -54,6 +54,7 @@ final class SpotifyInlineLyrics {
             nativeLayoutAllows = inline.visibility == null;
             userEnabled = inline.visibility == null;
             nativePlaybackAllows = inline.availability == null;
+            IvLyricsBridge.setInlineLyricsEnabledListener(SpotifyInlineLyrics::updateHosts);
 
             if (inline.availability != null) {
                 Class<?> availability = Class.forName(inline.availability, false, loader);
@@ -97,7 +98,7 @@ final class SpotifyInlineLyrics {
                         canvasBlocked = layoutBlocked.getBoolean(param.thisObject);
                         mixingActive = mixingBlocked.getBoolean(param.thisObject);
                         nativeLayoutAllows = Gates.layoutAllows(canvasBlocked, mixingActive);
-                        param.setResult(Gates.show(nativeLayoutAllows,
+                        param.setResult(IvLyricsBridge.isInlineLyricsEnabled() && Gates.show(nativeLayoutAllows,
                                 playbackAvailable.getBoolean(param.thisObject), userEnabled));
                         visibilityObserved = true;
                         updateHosts();
@@ -229,7 +230,9 @@ final class SpotifyInlineLyrics {
 
         void update() {
             if (!isAttachedToWindow()) return;
-            boolean show = Gates.show(nativeLayoutAllows, nativePlaybackAllows, userEnabled);
+            boolean show = IvLyricsBridge.isInlineLyricsEnabled()
+                    && Gates.show(nativeLayoutAllows, nativePlaybackAllows, userEnabled);
+            setVisibility(show ? View.VISIBLE : View.GONE);
             if (show && preview == null) {
                 preview = IvLyricsBridge.createInlinePreview(getContext());
                 addView(preview, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));

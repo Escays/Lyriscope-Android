@@ -2483,24 +2483,27 @@ final class AppI18n {
                 copy.put("field.cover_palette", "앨범 커버 색상");
                 copy.put("field.cover_palette_desc", "현재 앨범 커버에서 뽑은 색입니다. 누르면 그 색으로 배경이 바뀝니다.");
                 copy.put("setting.solid_source", "단색 색상 출처");
-                copy.put("setting.solid_source_desc", "커버에서 자동으로 뽑을지, 직접 고른 색을 쓸지 정합니다.");
+                copy.put("setting.solid_source_desc", "커버 자동 추출, Spotify 원판 스타일(위쪽이 어둡고 아래쪽이 밝은 그라데이션) 또는 직접 선택한 색을 고릅니다.");
                 copy.put("setting.solid_source_auto", "커버 따르기");
+                copy.put("setting.solid_source_spotify", "Spotify 스타일");
                 copy.put("setting.solid_source_fixed", "직접 선택");
                 return;
             case "zh-CN":
                 copy.put("field.cover_palette", "封面配色");
                 copy.put("field.cover_palette_desc", "从当前封面取的五个颜色，点一下就换成纯色背景。");
                 copy.put("setting.solid_source", "纯色来源");
-                copy.put("setting.solid_source_desc", "配色从哪里来：每首歌自动跟着封面，还是使用你选的颜色。");
+                copy.put("setting.solid_source_desc", "配色从哪里来：跟随封面纯色、Spotify 原版取色（歌词页上深下浅渐变），还是使用自选颜色。");
                 copy.put("setting.solid_source_auto", "跟随封面");
+                copy.put("setting.solid_source_spotify", "Spotify 原版");
                 copy.put("setting.solid_source_fixed", "自选颜色");
                 return;
             case "zh-TW":
                 copy.put("field.cover_palette", "封面配色");
                 copy.put("field.cover_palette_desc", "從目前封面取的五個顏色，點一下就換成純色背景。");
                 copy.put("setting.solid_source", "純色來源");
-                copy.put("setting.solid_source_desc", "配色從哪裡來：每首歌自動跟著封面，還是使用你選的顏色。");
+                copy.put("setting.solid_source_desc", "配色從哪裡來：跟隨封面純色、Spotify 原版取色（歌詞頁上深下淺漸變），還是使用自選顏色。");
                 copy.put("setting.solid_source_auto", "跟隨封面");
+                copy.put("setting.solid_source_spotify", "Spotify 原版");
                 copy.put("setting.solid_source_fixed", "自選顏色");
                 return;
             default:
@@ -2509,8 +2512,9 @@ final class AppI18n {
                         "Five colours taken from this cover; tap one to use it as the solid background.");
                 copy.put("setting.solid_source", "Solid colour source");
                 copy.put("setting.solid_source_desc",
-                        "Whether each song takes its colour from its cover, or uses the colour you picked.");
+                        "Choose automatic cover tint, Spotify-style vivid tint (with a top-dark vertical gradient on the lyrics page), or your own colour.");
                 copy.put("setting.solid_source_auto", "Follow the cover");
+                copy.put("setting.solid_source_spotify", "Spotify style");
                 copy.put("setting.solid_source_fixed", "My colour");
         }
     }
@@ -4543,7 +4547,9 @@ final class AppI18n {
     "lyrics_enhance.source_enabled", "Enabled for this source",
     "lyrics_enhance.play_position", "Play button",
     "lyrics_enhance.play_center", "Centred, own row",
-    "lyrics_enhance.play_right", "Compact, on the right",
+    "lyrics_enhance.play_right", "Spotify native",
+    "lyrics_enhance.inline_lyrics", "Inline lyrics below artwork",
+    "lyrics_enhance.inline_lyrics_desc", "Show live lyrics under the album artwork on Now Playing. Turn off for the stock clean layout.",
     "lyrics_action.translation", "Translation",
                 "lyrics_meaning.button", "Song description and annotations",
                 "lyrics_meaning.title", "Lyrics annotations",
@@ -4595,7 +4601,9 @@ final class AppI18n {
     "lyrics_enhance.source_enabled", "이 출처 사용",
     "lyrics_enhance.play_position", "재생 버튼",
     "lyrics_enhance.play_center", "가운데 별도 줄",
-    "lyrics_enhance.play_right", "오른쪽 컴팩트",
+    "lyrics_enhance.play_right", "원본 레이아웃",
+    "lyrics_enhance.inline_lyrics", "앨범 커버 아래 가사 표시",
+    "lyrics_enhance.inline_lyrics_desc", "재생 화면 앨범 커버 아래에 실시간 가사를 표시합니다. 끄면 기본 레이아웃을 유지합니다.",
     "lyrics_action.translation", "번역",
                 "lyrics_meaning.button", "곡 소개와 주석",
                 "lyrics_meaning.title", "가사 주석",
@@ -4647,7 +4655,9 @@ final class AppI18n {
     "lyrics_enhance.source_enabled", "启用该来源",
     "lyrics_enhance.play_position", "播放按钮",
     "lyrics_enhance.play_center", "居中独立一行",
-    "lyrics_enhance.play_right", "紧凑靠右",
+    "lyrics_enhance.play_right", "原版布局",
+    "lyrics_enhance.inline_lyrics", "专辑图下方显示歌词",
+    "lyrics_enhance.inline_lyrics_desc", "在播放页专辑封面下方显示实时歌词；关闭后保持原版简洁布局。",
     "lyrics_action.translation", "译文",
                 "lyrics_meaning.button", "歌曲简介与注释",
                 "lyrics_meaning.title", "歌词注释",
@@ -4699,7 +4709,9 @@ final class AppI18n {
     "lyrics_enhance.source_enabled", "啟用該來源",
     "lyrics_enhance.play_position", "播放按鈕",
     "lyrics_enhance.play_center", "居中獨立一行",
-    "lyrics_enhance.play_right", "緊湊靠右",
+    "lyrics_enhance.play_right", "原版版面",
+    "lyrics_enhance.inline_lyrics", "專輯圖下方顯示歌詞",
+    "lyrics_enhance.inline_lyrics_desc", "在播放頁專輯封面下方顯示即時歌詞；關閉後保持原版簡潔版面。",
     "lyrics_action.translation", "譯文",
                 "lyrics_meaning.button", "歌曲簡介與註釋",
                 "lyrics_meaning.title", "歌詞註釋",
@@ -4751,7 +4763,9 @@ final class AppI18n {
     "lyrics_enhance.source_enabled", "このソースを有効化",
     "lyrics_enhance.play_position", "再生ボタン",
     "lyrics_enhance.play_center", "中央・独立行",
-    "lyrics_enhance.play_right", "右側コンパクト",
+    "lyrics_enhance.play_right", "オリジナル配置",
+    "lyrics_enhance.inline_lyrics", "ジャケット下に歌詞を表示",
+    "lyrics_enhance.inline_lyrics_desc", "再生画面のジャケット下にリアルタイム歌詞を表示します。オフにすると標準レイアウトを保ちます。",
     "lyrics_action.translation", "翻訳",
                 "lyrics_meaning.button", "曲紹介と注釈",
                 "lyrics_meaning.title", "歌詞の注釈",

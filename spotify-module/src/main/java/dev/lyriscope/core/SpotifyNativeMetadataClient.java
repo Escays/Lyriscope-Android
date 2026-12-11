@@ -58,7 +58,7 @@ final class SpotifyNativeMetadataClient {
             ClassLoader loader = client.getClass().getClassLoader();
             SpotifyMapping.Metadata anchors = SpotifyMetadataBridge.metadata();
             if (anchors == null) { finish(requestGeneration, "Native metadata mapping unavailable"); return; }
-            Class<?> function = Class.forName("kotlin.jvm.functions.Function1", false, loader);
+            Class<?> function = Class.forName(SpotifyMetadataBridge.composeFunction(), false, loader);
             Class<?> trackType = Class.forName(anchors.track, false, loader);
             Object unit = Class.forName(SpotifyMetadataBridge.unit(), false, loader).getField("a").get(null);
             Object query = Proxy.newProxyInstance(loader, new Class<?>[]{function}, (proxy, method, args) -> {

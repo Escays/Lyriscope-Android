@@ -56,11 +56,32 @@ public final class SpotifyKaraokePlayback {
         try {
             if (karaoke == null) return;
             Binding mapping = new Binding(karaoke, loader);
-            hooks.addAll(XposedBridge.hookAllConstructors(mapping.settings, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (!param.hasThrowable()) mapping.readSettings(param.thisObject);
+            if (mapping.settingsParser != null || mapping.settingsGetter != null) {
+                if (mapping.settingsParser != null) {
+                    hooks.add(XposedBridge.hookMethod(mapping.settingsParser, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            if (!param.hasThrowable() && param.getResult() != null) {
+                                mapping.readSettings(param.getResult());
+                            }
+                        }
+                    }));
                 }
-            }));
+                if (mapping.settingsGetter != null) {
+                    hooks.add(XposedBridge.hookMethod(mapping.settingsGetter, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            if (!param.hasThrowable() && param.thisObject != null) {
+                                mapping.readSettings(param.thisObject);
+                            }
+                        }
+                    }));
+                }
+            } else {
+                hooks.addAll(XposedBridge.hookAllConstructors(mapping.settings, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable()) mapping.readSettings(param.thisObject);
+                    }
+                }));
+            }
             hooks.addAll(XposedBridge.hookAllConstructors(mapping.playerState, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (!param.hasThrowable()) mapping.readQuality(param.thisObject, null);
@@ -200,6 +221,8 @@ public final class SpotifyKaraokePlayback {
         final Class<?> settings;
         final Class<?> playerState;
         final Field offlineField;
+        final Method settingsParser;
+        final Method settingsGetter;
         final Field qualityField;
         final Field timestampField;
         final Method qualityGetter;
@@ -216,8 +239,12 @@ public final class SpotifyKaraokePlayback {
         Binding(SpotifyMapping.Karaoke karaoke, ClassLoader loader) throws ReflectiveOperationException {
             settings = Class.forName(karaoke.settings, false, loader);
             playerState = Class.forName(SpotifyMapping.PLAYER_STATE, false, loader);
-            offlineField = settings.getDeclaredField("a");
+            offlineField = settings.getDeclaredField(karaoke.settingsField);
             if (offlineField.getType() != boolean.class) throw new NoSuchFieldException("offline");
+            settingsParser = karaoke.settingsParser == null ? null
+                    : settings.getDeclaredMethod(karaoke.settingsParser, byte[].class);
+            settingsGetter = karaoke.settingsGetter == null ? null
+                    : settings.getDeclaredMethod(karaoke.settingsGetter);
             qualityField = playerState.getDeclaredField("playbackQuality");
             timestampField = playerState.getDeclaredField("timestamp");
             qualityGetter = playerState.getDeclaredMethod("playbackQuality");
@@ -227,6 +254,8 @@ public final class SpotifyKaraokePlayback {
             bitrateLevel = Class.forName("com.spotify.player.model.PlaybackQuality", false, loader)
                     .getMethod("bitrateLevel");
             offlineField.setAccessible(true);
+            if (settingsParser != null) settingsParser.setAccessible(true);
+            if (settingsGetter != null) settingsGetter.setAccessible(true);
             qualityField.setAccessible(true);
             timestampField.setAccessible(true);
             qualityGetter.setAccessible(true);

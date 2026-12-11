@@ -46,6 +46,8 @@ public final class IvLyricsBridge {
     private static boolean wordSegmenterInitialized;
     private static volatile IvLyricsHost host;
     private static volatile HookHealth hookHealth;
+    private static volatile boolean inlineLyricsEnabled = true;
+    private static volatile Runnable inlineLyricsEnabledListener;
 
     /** Diagnostic snapshot of runtime Xposed hooks installed in the host app. */
     public static final class HookHealth {
@@ -79,6 +81,23 @@ public final class IvLyricsBridge {
 
     public static HookHealth hookHealth() {
         return hookHealth;
+    }
+
+    public static boolean isInlineLyricsEnabled() {
+        return inlineLyricsEnabled;
+    }
+
+    public static void setInlineLyricsEnabledListener(Runnable listener) {
+        inlineLyricsEnabledListener = listener;
+    }
+
+    static void notifyInlineLyricsEnabledChanged(boolean enabled) {
+        inlineLyricsEnabled = enabled;
+        Runnable listener = inlineLyricsEnabledListener;
+        if (listener != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) listener.run();
+            else MAIN.post(listener);
+        }
     }
     private static TrackSnapshot sharedTrack;
     private static LyricsResult sharedResult;
@@ -139,6 +158,7 @@ public final class IvLyricsBridge {
         if (context == null) return;
         Context app = context.getApplicationContext();
         application = hostContext(app == null ? context : app);
+        inlineLyricsEnabled = new LyricsPageSettings(application).inlineLyricsEnabled();
         observeLocalLyrics(application);
         if (!wordSegmenterInitialized) {
             LyricsWordSegmenter.initialize(application);
@@ -352,9 +372,10 @@ public final class IvLyricsBridge {
         }
         /** Draw-time state that could not advance while this surface was covered resumes from now. */
         void resumeAfterCover() {}
-        // A visible surface follows every display frame at its vsync time; a hidden one polls.
+        // A visible playing surface follows every display frame at its vsync time; hidden or
+        // paused surfaces stop all scheduled callbacks until visibility or playback state changes.
         private final Choreographer.FrameCallback frameTick = this::tick;
-        private final Runnable idleTick = () -> tick(0L);
+        private final Runnable initialTick = () -> tick(0L);
         private final int[] coverLocation = new int[2];
         private final Rect coverVisible = new Rect();
         // While a host window hides this surface it neither ticks nor passes on its
@@ -370,14 +391,20 @@ public final class IvLyricsBridge {
                 return;
             }
             boolean visible = isShown() && getWindowVisibility() == View.VISIBLE;
-            if (visible && engine != null) updatePosition(engine, frameTimeNanos);
-            if (visible && needsPlaybackFrames(engine)) Choreographer.getInstance().postFrameCallback(frameTick);
-            else postDelayed(idleTick, 250L);
+            if (!visible) {
+                stopTicks();
+                return;
+            }
+            if (engine != null) updatePosition(engine, frameTimeNanos);
+            if (needsPlaybackFrames(engine)) {
+                Choreographer.getInstance().postFrameCallback(frameTick);
+            }
         }
 
         void wakeTicks() {
             if (!isAttachedToWindow() || covered) return;
             stopTicks();
+            if (!isShown() || getWindowVisibility() != View.VISIBLE) return;
             Choreographer.getInstance().postFrameCallback(frameTick);
         }
 
@@ -408,7 +435,6 @@ public final class IvLyricsBridge {
             if (visible && engine != null) updatePosition(engine, 0L);
             invalidateTree(this);
             if (visible) Choreographer.getInstance().postFrameCallback(frameTick);
-            else post(idleTick);
         }
 
         /** Every on-screen part within a covering window's bounds, in another Activity of the same task. */
@@ -454,8 +480,26 @@ public final class IvLyricsBridge {
         }
 
         private void stopTicks() {
-            removeCallbacks(idleTick);
+            removeCallbacks(initialTick);
             Choreographer.getInstance().removeFrameCallback(frameTick);
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == View.VISIBLE && isShown()) {
+                wakeTicks();
+            } else {
+                stopTicks();
+            }
+        }
+
+        @Override protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            if (visibility == View.VISIBLE && isShown() && getWindowVisibility() == View.VISIBLE) {
+                wakeTicks();
+            } else {
+                stopTicks();
+            }
         }
 
         @Override protected void onAttachedToWindow() {
@@ -463,7 +507,9 @@ public final class IvLyricsBridge {
             frameProbeEnabled = LyricsFrameProbe.enabled(getContext());
             attach(this);
             stopTicks();
-            post(idleTick);
+            if (isShown() && getWindowVisibility() == View.VISIBLE) {
+                post(initialTick);
+            }
         }
         @Override protected void onDetachedFromWindow() {
             stopTicks();
@@ -513,6 +559,7 @@ public final class IvLyricsBridge {
             lyrics.setSidePaddingSp(8f);
             lyrics.setTypographySizeMultiplier(0.78f);
             lyrics.setVerticalCenterBias(0.42f);
+            lyrics.setCardTopAnchored(true);
             content.addView(lyrics, new LinearLayout.LayoutParams(-1, 0, 1f));
             setOnClickListener(view -> openLyrics(getContext()));
         }
@@ -598,16 +645,29 @@ public final class IvLyricsBridge {
         }
         private void applyStableBackgroundColor(AiLyricsSettings.BackgroundSettings effectiveBackground,
                 String trackKey, Bitmap artwork) {
-            boolean enabled = effectiveBackground != null
-                    && AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(effectiveBackground.mode)
+            boolean solidMode = effectiveBackground != null
+                    && AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(effectiveBackground.mode);
+            boolean spotifyStyle = solidMode
+                    && AiLyricsSettings.SOLID_SOURCE_SPOTIFY.equals(effectiveBackground.solidSource);
+            boolean autoStyle = solidMode
                     && AiLyricsSettings.SOLID_SOURCE_AUTO.equals(effectiveBackground.solidSource);
-            if (!enabled || trackKey == null || trackKey.isEmpty()) {
+            if ((!autoStyle && !spotifyStyle) || trackKey == null || trackKey.isEmpty()) {
                 background.setStableSolidColor(0);
                 stableBackgroundTrackKey = "";
                 stableBackgroundHadArtwork = false;
                 return;
             }
             stableBackgroundTrackKey = trackKey;
+            if (spotifyStyle) {
+                TrackColorResolver.resolveSpotify(trackKey, artwork, (resolvedKey, colors, fromArtwork) -> {
+                    if (!resolvedKey.equals(stableBackgroundTrackKey) || !isAttachedToWindow()) return;
+                    stableBackgroundColors.put(resolvedKey, colors.cardColor);
+                    stableBackgroundHadArtwork = fromArtwork;
+                    background.setStableSolidColor(colors.cardColor);
+                    drawOnceIfCovered();
+                });
+                return;
+            }
             TrackColorResolver.resolve(trackKey, artwork, (resolvedKey, color, fromArtwork) -> {
                 if (!resolvedKey.equals(stableBackgroundTrackKey) || !isAttachedToWindow()) return;
                 stableBackgroundColors.put(resolvedKey, color);

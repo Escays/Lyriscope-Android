@@ -83,11 +83,13 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
         try {
         Class<?> cardOwner = Class.forName(mapping.card.owner, false, loader);
         Class<?> composer = Class.forName(mapping.card.composer, false, loader);
+        final int composerIndex = mapping.card.arity - 2;
         Method cardRenderer = null;
         for (Method method : cardOwner.getDeclaredMethods()) {
             Class<?>[] types = method.getParameterTypes();
             if (method.getName().equals(mapping.card.renderer) && Modifier.isStatic(method.getModifiers()) &&
-                method.getReturnType() == void.class && types.length == 10 && types[8] == composer && types[9] == int.class) {
+                method.getReturnType() == void.class && types.length == mapping.card.arity &&
+                types[composerIndex] == composer && types[composerIndex + 1] == int.class) {
                 if (cardRenderer != null) throw new NoSuchMethodException("Ambiguous native lyrics card renderer");
                 cardRenderer = method;
             }
@@ -96,7 +98,7 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
         installedHooks.add(XposedBridge.hookMethod(cardRenderer, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 try {
-                    ComposeAdapter.renderCard(mapping, param.args[8]);
+                    ComposeAdapter.renderCard(mapping, param.args[composerIndex]);
                     param.setResult(null);
                 } catch (Throwable error) { failure("CARD_RENDER", error); }
             }
@@ -178,7 +180,7 @@ public final class SpotifyXposedHooks implements IXposedHookLoadPackage, IXposed
                 }
             }));
             // Also observe existing instances if dependency construction predates Application.attach.
-            installedHooks.add(XposedHelpers.findAndHookMethod(metadataClient, "b",
+            installedHooks.add(XposedHelpers.findAndHookMethod(metadataClient, mapping.metadata.requestMethod,
                 Class.forName(mapping.metadata.request, false, loader), new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
                         SpotifyMetadataBridge.onMetadataClient(param.thisObject);

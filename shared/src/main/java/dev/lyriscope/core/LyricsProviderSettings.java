@@ -47,7 +47,6 @@ final class LyricsProviderSettings {
 
     private static final String PREFS_NAME = "lyrics_provider_settings";
     private static final String KEY_ORDER = "provider_order";
-    private static final String KEY_PREFER_SYNC_DATA = "prefer_sync_data_provider";
     private static final String KEY_TYPE_FIRST = "prefer_lyrics_type_over_provider_order";
     private static final String KEY_LRCLIB_ENDPOINT = "lrclib_playback_endpoint";
     private static final String KEY_ENABLED_PREFIX = "enabled_";
@@ -131,7 +130,6 @@ final class LyricsProviderSettings {
 
     private static boolean isCloudSettingKey(String key) {
         return KEY_ORDER.equals(key)
-                || KEY_PREFER_SYNC_DATA.equals(key)
                 || KEY_TYPE_FIRST.equals(key)
                 || KEY_LRCLIB_ENDPOINT.equals(key)
                 || key.startsWith(KEY_ENABLED_PREFIX)
@@ -152,7 +150,6 @@ final class LyricsProviderSettings {
         return new Snapshot(
                 orderedProviderIds(),
                 configs,
-                readBoolean(KEY_PREFER_SYNC_DATA, true),
                 readBoolean(KEY_TYPE_FIRST, true),
                 lrclibPlaybackEndpoint()
         );
@@ -181,10 +178,6 @@ final class LyricsProviderSettings {
 
     void setTypeAllowed(String providerId, String type, boolean allowed) {
         putBoolean(typeKey(normalizeProviderId(providerId), normalizeType(type)), allowed);
-    }
-
-    void setPreferSyncDataProvider(boolean enabled) {
-        putBoolean(KEY_PREFER_SYNC_DATA, enabled);
     }
 
     void setTypeFirst(boolean enabled) {
@@ -355,24 +348,21 @@ final class LyricsProviderSettings {
     static final class Snapshot {
         final List<String> order;
         final Map<String, ProviderConfig> configs;
-        final boolean preferSyncDataProvider;
         final boolean typeFirst;
         final String lrclibPlaybackEndpoint;
 
         Snapshot(
                 List<String> order,
                 Map<String, ProviderConfig> configs,
-                boolean preferSyncDataProvider,
                 boolean typeFirst
         ) {
-            this(order, configs, preferSyncDataProvider, typeFirst, "");
+            this(order, configs, typeFirst, "");
         }
 
-        Snapshot(List<String> order, Map<String, ProviderConfig> configs, boolean preferSyncDataProvider,
+        Snapshot(List<String> order, Map<String, ProviderConfig> configs,
                  boolean typeFirst, String lrclibPlaybackEndpoint) {
             this.order = Collections.unmodifiableList(new ArrayList<>(order));
             this.configs = Collections.unmodifiableMap(new LinkedHashMap<>(configs));
-            this.preferSyncDataProvider = preferSyncDataProvider;
             this.typeFirst = typeFirst;
             this.lrclibPlaybackEndpoint = lrclibPlaybackEndpoint;
         }
@@ -384,7 +374,7 @@ final class LyricsProviderSettings {
             // An explicit per-track choice enables all types for that provider only.
             selectedConfigs.put(selected.provider.id,
                     new ProviderConfig(selected.provider, true, true, true, true));
-            return new Snapshot(Collections.singletonList(selected.provider.id), selectedConfigs, false, true, lrclibPlaybackEndpoint);
+            return new Snapshot(Collections.singletonList(selected.provider.id), selectedConfigs, true, lrclibPlaybackEndpoint);
         }
 
         ProviderConfig config(String providerId) {
@@ -414,7 +404,6 @@ final class LyricsProviderSettings {
 
         String cacheKey() {
             StringBuilder builder = new StringBuilder(typeFirst ? "type-first" : "provider-first");
-            builder.append(preferSyncDataProvider ? ":sync-first" : ":normal-order");
             for (String providerId : order) {
                 ProviderConfig config = configs.get(providerId);
                 if (config == null) continue;

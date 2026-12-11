@@ -21,6 +21,10 @@ final class TrackColorResolver {
         void onColorResolved(String trackKey, int color, boolean fromArtwork);
     }
 
+    interface SpotifyCallback {
+        void onColorsResolved(String trackKey, ArtworkColorPicker.SpotifyColors colors, boolean fromArtwork);
+    }
+
     private static final int MAX_ENTRIES = 64;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
@@ -34,6 +38,24 @@ final class TrackColorResolver {
             return size() > MAX_ENTRIES;
         }
     };
+
+    private static final Map<String, SpotifyEntry> SPOTIFY_CACHE = new LinkedHashMap<String, SpotifyEntry>(MAX_ENTRIES, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, SpotifyEntry> eldest) {
+            return size() > MAX_ENTRIES;
+        }
+    };
+
+    private static final class SpotifyEntry {
+        final ArtworkColorPicker.SpotifyColors colors;
+        final boolean fromArtwork;
+        final int bitmapIdentity;
+
+        SpotifyEntry(ArtworkColorPicker.SpotifyColors colors, boolean fromArtwork, int bitmapIdentity) {
+            this.colors = colors;
+            this.fromArtwork = fromArtwork;
+            this.bitmapIdentity = bitmapIdentity;
+        }
+    }
 
     private static final class ColorEntry {
         final int color;
@@ -99,6 +121,47 @@ final class TrackColorResolver {
                 CACHE.put(trackKey, new ColorEntry(picked, true, identity));
             }
             MAIN.post(() -> callback.onColorResolved(trackKey, picked, true));
+        });
+    }
+
+    /** Resolves Spotify-style vivid card and top-dark to bottom-light lyrics gradient colours. */
+    static void resolveSpotify(String trackKey, Bitmap artwork, SpotifyCallback callback) {
+        if (callback == null || trackKey == null || trackKey.isEmpty()) return;
+        boolean hasArtwork = artwork != null && !artwork.isRecycled()
+                && artwork.getWidth() > 0 && artwork.getHeight() > 0;
+        int identity = hasArtwork ? System.identityHashCode(artwork) : 0;
+
+        SpotifyEntry existing;
+        synchronized (TrackColorResolver.class) {
+            existing = SPOTIFY_CACHE.get(trackKey);
+        }
+
+        if (existing != null) {
+            if (!hasArtwork || (existing.fromArtwork && existing.bitmapIdentity == identity)) {
+                callback.onColorsResolved(trackKey, existing.colors, existing.fromArtwork);
+                return;
+            }
+            callback.onColorsResolved(trackKey, existing.colors, existing.fromArtwork);
+        } else {
+            ArtworkColorPicker.SpotifyColors placeholder = ArtworkColorPicker.fallbackSpotifyFor(trackKey);
+            if (!hasArtwork) {
+                synchronized (TrackColorResolver.class) {
+                    SPOTIFY_CACHE.put(trackKey, new SpotifyEntry(placeholder, false, 0));
+                }
+                callback.onColorsResolved(trackKey, placeholder, false);
+                return;
+            }
+            callback.onColorsResolved(trackKey, placeholder, false);
+        }
+
+        final Bitmap source = artwork;
+        EXECUTOR.execute(() -> {
+            if (source.isRecycled()) return;
+            ArtworkColorPicker.SpotifyColors picked = ArtworkColorPicker.pickSpotify(source, trackKey);
+            synchronized (TrackColorResolver.class) {
+                SPOTIFY_CACHE.put(trackKey, new SpotifyEntry(picked, true, identity));
+            }
+            MAIN.post(() -> callback.onColorsResolved(trackKey, picked, true));
         });
     }
 }

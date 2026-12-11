@@ -14,7 +14,7 @@ classes = work / "classes"
 classes.mkdir(parents=True, exist_ok=True)
 test_classpath = classpath(classes, json_jar(), compiled_classes("spotify-module"),
                            compiled_classes("shared"), android_jar())
-files = [SHARED / name for name in ["NowPlayingService.java", "TrackSnapshot.java", "LyricsProviderSelectionPlan.java", "LyricsResult.java", "SyncDataApplier.java", "SyncDataV6Codec.java", "LyricsRepository.java", "LrcRedWordSync.java", "ProviderLookupWindow.java"]]
+files = [SHARED / name for name in ["NowPlayingService.java", "TrackSnapshot.java", "LyricsProviderSelectionPlan.java", "LyricsResult.java", "LyricsRepository.java", "LrcRedWordSync.java", "ProviderLookupWindow.java"]]
 files += [MODULE / name for name in ["NativeTrackIdentity.java", "SpotifyMetadataBridge.java", "SpotifyNativeMetadataClient.java"]]
 files += [ROOT / "tests/android/os/Handler.java", ROOT / "tests/android/os/Looper.java",
           ROOT / "tests/dev/lyriscope/core/NativeMetadataRegression.java"]
@@ -23,7 +23,7 @@ result = subprocess.run([java_tool("java"), "-cp", test_classpath,
                          "dev.lyriscope.core.NativeMetadataRegression", *sys.argv[1:]],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 report = "Production native metadata code; synthetic in-memory fixtures.\n"
-for file in files[:9]:
+for file in files[:7]:
     report += f"{file.relative_to(ROOT)} SHA256 {hashlib.sha256(file.read_bytes()).hexdigest()}\n"
 report += result.stdout
 (work / "result.txt").write_text(report)

@@ -63,7 +63,7 @@ debug APK with the QA application's class loader as parent. Build both APKs from
 same commit, install both, and pass the module's installed path:
 
 ```sh
-MODULE=$(adb -s DEVICE_SERIAL shell pm path dev.lyriscope.spotify | sed 's/^package://' | tr -d '\r')
+MODULE=$(adb -s DEVICE_SERIAL shell pm path io.github.escays.lyriscope | sed 's/^package://' | tr -d '\r')
 adb -s DEVICE_SERIAL shell setprop log.tag.IvLyricsFrame DEBUG   # before the fixture starts
 adb -s DEVICE_SERIAL shell am start -n dev.lyriscope.app.qa/dev.lyriscope.core.EmbeddedSmokeActivity --es action sheet --es moduleApk "$MODULE"
 ```

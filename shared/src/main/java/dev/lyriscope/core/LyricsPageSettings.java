@@ -22,6 +22,7 @@ final class LyricsPageSettings {
     private static final String KEY_MEANINGS_ENABLED = "genius_meanings_enabled";
     private static final String KEY_PLAY_BUTTON_RIGHT = "play_button_right";
     private static final String KEY_MEANING_ENGINE = "meaning_translation_engine";
+    private static final String KEY_INLINE_LYRICS_ENABLED = "inline_lyrics_enabled";
     /** Follows the translation chain configured in the AI/provider settings. */
     static final String MEANING_ENGINE_AUTO = "auto";
 
@@ -45,6 +46,7 @@ final class LyricsPageSettings {
         boolean artworkSolid = prefs != null && prefs.getBoolean(KEY_ARTWORK_SOLID, false);
         boolean meanings = prefs == null || prefs.getBoolean(KEY_MEANINGS_ENABLED, true);
         boolean playButtonRight = prefs != null && prefs.getBoolean(KEY_PLAY_BUTTON_RIGHT, false);
+        boolean inlineLyrics = prefs == null || prefs.getBoolean(KEY_INLINE_LYRICS_ENABLED, true);
         String meaningEngine = prefs == null
                 ? MEANING_ENGINE_AUTO
                 : prefs.getString(KEY_MEANING_ENGINE, MEANING_ENGINE_AUTO);
@@ -52,7 +54,7 @@ final class LyricsPageSettings {
             meaningEngine = MEANING_ENGINE_AUTO;
         }
         Snapshot snapshot = new Snapshot(clampPadding(padding), artworkSolid, meanings, playButtonRight,
-                meaningEngine.trim());
+                meaningEngine.trim(), inlineLyrics);
         cached = snapshot;
         return snapshot;
     }
@@ -73,14 +75,25 @@ final class LyricsPageSettings {
         return snapshot().meaningsEnabled;
     }
 
-    boolean playButtonOnTheRight() {
+    boolean nativeTransportLayout() {
         return snapshot().playButtonRight;
     }
 
-    void setPlayButtonOnTheRight(boolean onTheRight) {
+    boolean inlineLyricsEnabled() {
+        return snapshot().inlineLyricsEnabled;
+    }
+
+    void setInlineLyricsEnabled(boolean enabled) {
         cached = null;
         if (prefs != null) {
-            prefs.edit().putBoolean(KEY_PLAY_BUTTON_RIGHT, onTheRight).apply();
+            prefs.edit().putBoolean(KEY_INLINE_LYRICS_ENABLED, enabled).apply();
+        }
+    }
+
+    void setNativeTransportLayout(boolean enabled) {
+        cached = null;
+        if (prefs != null) {
+            prefs.edit().putBoolean(KEY_PLAY_BUTTON_RIGHT, enabled).apply();
         }
     }
 
@@ -125,14 +138,16 @@ final class LyricsPageSettings {
         final boolean meaningsEnabled;
         final boolean playButtonRight;
         final String meaningTranslationEngine;
+        final boolean inlineLyricsEnabled;
 
         Snapshot(int sidePaddingDp, boolean artworkSolidBackground, boolean meaningsEnabled,
-                boolean playButtonRight, String meaningTranslationEngine) {
+                boolean playButtonRight, String meaningTranslationEngine, boolean inlineLyricsEnabled) {
             this.sidePaddingDp = sidePaddingDp;
             this.artworkSolidBackground = artworkSolidBackground;
             this.meaningsEnabled = meaningsEnabled;
             this.playButtonRight = playButtonRight;
             this.meaningTranslationEngine = meaningTranslationEngine;
+            this.inlineLyricsEnabled = inlineLyricsEnabled;
         }
     }
 }

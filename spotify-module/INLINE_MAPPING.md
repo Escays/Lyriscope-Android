@@ -5,6 +5,19 @@ version `9.1.80.2221`; SHA-256:
 `f4826f9a9148b15d4a7adeb10a01603a6eca2ff29d16c9d59a320439b4ff17da`.
 This document records hook contracts, not device playback validation.
 
+> **9.2.8.2987 maps the card path, card ordering, the inline slot, TrackV4 metadata, and native SingAlong.**
+> The card renderer (`p.ssv1.h`) grew from 10 to 11 parameters (a fifth slot argument before the
+> Modifier, placing Composer `p.acl` at index 9), and the empty lyrics seed moved to `p.eti0.k`.
+> The inline slot runs in `p.hrg0.b1` with unique model `p.z0j0` and `p.koe1.a` (`fillMaxWidth(1f)`
+> without a fixed height so translations are not clipped). TrackV4 ISRC resolution uses
+> `p.wd30.b(p.ch)` with `p.ci60` and `p.q0m1`; native SingAlong reads `SettingsOuterClass$SettingsState`
+> (`offlineMode_` via `J`/`B`), `p.wyu0`, `p.dei`/`p.psi0`/`p.osi0`, `p.t6d` (branch `18`), `p.u3j0.c`,
+> `p.g7t0`/`p.qeh1.d`, and services `p.b4j0`/`p.iaj0`. Inline visibility gates, native toggle and video
+> switch remain `null`.
+> Fingerprint of the APK these mappings were verified against:
+> `dd1f38d118910fce573d271f65e7c8d904fc7e5e6b0d914339a72587e21fd116`
+> (`tests/run_mapping_audit.py --version 9.2.8.2987` passes 27 anchors).
+>
 > **9.2.0.2053 maps the card path and the inline slot, not the inline gates.**
 > The renderer moved into an R8-merged lambda holder (`p.kpc0`, one method per
 > lambda, so no case field is needed) and the model became `p.yyf0`; both are in

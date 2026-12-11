@@ -16,7 +16,7 @@ android {
     namespace "dev.lyriscope.spotify"
     compileSdk { version = release(36) { it.minorApiLevel = 1 } }
     defaultConfig {
-        applicationId "dev.lyriscope.spotify"
+        applicationId "io.github.escays.lyriscope"
         minSdk 26
         targetSdk 35
         versionCode providers.gradleProperty("lyriscopeVersionCode").get().toInteger()

@@ -11,9 +11,10 @@ files = {
 "android/os/Handler.java": 'package android.os; public class Handler { public Handler(Looper l){} public void post(Runnable r){r.run();} }',
 "android/util/Log.java": 'package android.util; public class Log { public static int d(String t,String s){return 0;} public static int i(String t,String s){return 0;} public static int e(String t,String s){return 0;} public static int e(String t,String s,Throwable e){return 0;} }',
 "android/view/View.java": '''package android.view;
-public class View { private boolean attached; private final android.content.Context context;
+public class View { public static final int VISIBLE=0, GONE=8; private boolean attached; public int visibility=VISIBLE; private final android.content.Context context;
  public View(android.content.Context c){context=c;} public android.content.Context getContext(){return context;}
  public void setTag(Object t){} public void setLayoutParams(ViewGroup.LayoutParams p){} public boolean isAttachedToWindow(){return attached;}
+ public void setVisibility(int v){visibility=v;} public int getVisibility(){return visibility;}
  protected void onAttachedToWindow(){} protected void onDetachedFromWindow(){} protected void onSizeChanged(int w,int h,int ow,int oh){}
  public void attach(){attached=true;onAttachedToWindow();} public void detach(){onDetachedFromWindow();attached=false;}
 }''',
@@ -23,7 +24,14 @@ public class ViewGroup extends View { public final List<View> children=new Array
  public void addView(View v,LayoutParams p){children.add(v);} public void removeView(View v){children.remove(v);} public void removeAllViews(){children.clear();}
 }''',
 "android/widget/FrameLayout.java": 'package android.widget; public class FrameLayout extends android.view.ViewGroup { public FrameLayout(android.content.Context c){super(c);} }',
-"dev/lyriscope/core/IvLyricsBridge.java": 'package dev.lyriscope.core; public class IvLyricsBridge { public static android.view.View createInlinePreview(android.content.Context c){return new android.view.View(c);} }',
+"dev/lyriscope/core/IvLyricsBridge.java": '''package dev.lyriscope.core; public class IvLyricsBridge {
+ public static volatile boolean inlineEnabled = true;
+ public static volatile Runnable listener;
+ public static boolean isInlineLyricsEnabled(){return inlineEnabled;}
+ public static void setInlineLyricsEnabledListener(Runnable r){listener=r;}
+ public static void setInlineEnabled(boolean v){inlineEnabled=v; if(listener!=null) listener.run();}
+ public static android.view.View createInlinePreview(android.content.Context c){return new android.view.View(c);}
+}''',
 "dev/lyriscope/spotify/ComposeAdapter.java": '''package dev.lyriscope.spotify; public class ComposeAdapter {
  static int renders; static void prepareInline(SpotifyMapping m, Object c) throws ReflectiveOperationException {} public static void renderInline(SpotifyMapping m, Object c) throws ReflectiveOperationException {renders++;}
 }''',
@@ -104,6 +112,8 @@ public class InlineHooksRegression {
   nativePlayback.c=true;call(availability,nativePlayback,()->false);check(host.children.isEmpty(),"video still hides inline");
   nativePlayback.c=false;call(availability,nativePlayback,()->false);check(host.children.size()==1,"return to audio remounts inline");
   host.detach();check(host.children.isEmpty(),"detached host releases preview");host.attach();check(host.children.size()==1,"host attachment restores preview");
+  dev.lyriscope.core.IvLyricsBridge.setInlineEnabled(false);check(host.children.isEmpty()&&host.getVisibility()==android.view.View.GONE,"module inline toggle off hides preview");
+  dev.lyriscope.core.IvLyricsBridge.setInlineEnabled(true);check(host.children.size()==1&&host.getVisibility()==android.view.View.VISIBLE,"module inline toggle on restores preview");
   p.nba0 renderer=new p.nba0();
   Method render=method(p.nba0.class,"c1",Object.class,Object.class,Object.class,Object.class,Object.class);
   Object unit=XposedBridge.call(render,renderer,new Object[]{null,new p.lba0(),null,new p.ryz(),0},()->{throw new AssertionError("native renderer executed");});

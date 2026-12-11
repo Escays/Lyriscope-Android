@@ -44,20 +44,6 @@ import java.util.regex.Pattern;
 final class LyricsRepository {
     private static final String TAG = "Lyriscope";
     private static final String LRCLIB_BASE = LrclibEndpoint.OFFICIAL;
-    private static final String SYNC_DATA_BASE = "https://lyrics.api.ivl.is/lyrics/sync-data";
-    private static final String SYNC_DATA_REQUEST_VERSION = "20260701";
-    private static final String OPENDB_ORIGIN = "https://ivlis.kr";
-    private static final String OPENDB_ROOT = "https://ivlis.kr/ivLyrics/opendb";
-    private static final String OPENDB_MANIFEST_URL = OPENDB_ROOT + "/data/manifest.json";
-    private static final String SYNC_DATA_SPOTIFY_ORIGIN = "https://xpui.app.spotify.com";
-    private static final String SYNC_DATA_SPOTIFY_REFERER = "https://xpui.app.spotify.com/";
-    private static final String SYNC_DATA_CACHE_SCHEMA = "sync-data-api-v3-v6";
-    private static final String OPENDB_PREFS = "sync_data_opendb";
-    private static final String KEY_OPENDB_PROVIDER_MAP = "provider_map";
-    private static final String KEY_OPENDB_FETCHED_AT_MS = "fetched_at_ms";
-    private static final String KEY_OPENDB_SIGNATURE = "manifest_signature";
-    private static final String KEY_OPENDB_BASE_DATE = "base_date";
-    private static final String KEY_OPENDB_UNAVAILABLE_UNTIL_MS = "unavailable_until_ms";
     private static final String SPOTIFY_ACCOUNTS_TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token";
     private static final String SPOTIFY_SEARCH_BASE = "https://api.spotify.com/v1/search";
     private static final String SPOTIFY_TRACK_BASE = "https://api.spotify.com/v1/tracks/";
@@ -67,15 +53,12 @@ final class LyricsRepository {
     private static final String KEY_SPOTIFY_TOKEN_ISSUED_AT_MS = "issued_at_ms";
     private static final String KEY_SPOTIFY_TOKEN_EXPIRES_AT_MS = "expires_at_ms";
     private static final String KEY_SPOTIFY_TOKEN_SOURCE = "source_key";
-    private static final String LRCLIB_PROVIDER_ID = "lrclib";
     private static final int CONNECT_TIMEOUT_MS = 12_000;
     private static final int READ_TIMEOUT_MS = 35_000;
     private static final long SPOTIFY_TOKEN_MAX_AGE_MS = 50L * 60L * 1_000L;
     private static final long SPOTIFY_TOKEN_REFRESH_GRACE_MS = 30_000L;
-    private static final long SYNC_DATA_SERVER_CACHE_BYPASS_MS = 30L * 1_000L;
     private static final long LYRICS_CACHE_MAX_AGE_MS = DiskCachePolicy.MAX_AGE_MS;
-    private static final long OPENDB_FRESH_MS = 6L * 60L * 60L * 1_000L;
-    private static final long OPENDB_UNAVAILABLE_RETRY_MS = 5L * 60L * 1_000L;
+    private static final int MEMORY_LYRICS_CACHE_MAX_ENTRIES = 250;
     private static final int SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES = 8;
     private static final double DURATION_TOLERANCE_SECONDS = 15.0;
     /** Score given to a candidate that cannot be the same recording; below every real score. */
@@ -113,7 +96,16 @@ final class LyricsRepository {
     private final LatestLyricsRequest latestLyricsRequest = new LatestLyricsRequest(executor);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LrcRedWordSync wordSync = createWordSync(mainHandler);
-    private final Map<String, MemoryLyricsCacheEntry> cache = new HashMap<>();
+    private final Map<String, MemoryLyricsCacheEntry> cache = new LinkedHashMap<String, MemoryLyricsCacheEntry>(
+            64,
+            0.75f,
+            true
+    ) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, MemoryLyricsCacheEntry> eldest) {
+            return size() > MEMORY_LYRICS_CACHE_MAX_ENTRIES;
+        }
+    };
     private final LocalLyricsStore localLyrics;
     private final Map<String, Bitmap> spotifyArtworkCache = new LinkedHashMap<String, Bitmap>(
             SPOTIFY_ARTWORK_CACHE_MAX_ENTRIES + 1,
@@ -136,24 +128,18 @@ final class LyricsRepository {
         }
     };
     private final AtomicLong providerPolicyGeneration = new AtomicLong();
-    private final AtomicLong syncMetadataReportGeneration = new AtomicLong();
-    private final ThreadLocal<SyncMetadataReportScope> syncMetadataReportScope = new ThreadLocal<>();
     private final SharedPreferences spotifyTokenPrefs;
     private final AiLyricsSettings aiLyricsSettings;
     private final LyricsProviderSettings lyricsProviderSettings;
     private final LrclibPlaybackStage.ConnectionFactory lrclibPlaybackConnections = LrclibPlaybackConnection::new;
     private final LyricsDiskCache diskCache;
-    private final RawResponseDiskCache syncDataResponseCache;
-    private final SharedPreferences openDbPrefs;
     private final boolean embeddedSpotify;
     private final TrackLyricsVerdict verdicts;
-    private final Map<String, Long> syncDataServerCacheBypassUntil = new HashMap<>();
     private final Object spotifyTokenLock = new Object();
     private String spotifyAccessToken = "";
     private String spotifyTokenSourceKey = "";
     private long spotifyTokenIssuedAtMs = 0L;
     private long spotifyTokenExpiresAtMs = 0L;
-    private long syncDataServerCacheBypassAllUntilMs = 0L;
 
     LyricsRepository(Context context) {
         Context appContext = context == null ? null : context.getApplicationContext();
@@ -167,12 +153,6 @@ final class LyricsRepository {
         diskCache = appContext == null
                 ? null
                 : new LyricsDiskCache(appContext, "base_lyrics", 350, LYRICS_CACHE_MAX_AGE_MS);
-        syncDataResponseCache = appContext == null
-                ? null
-                : new RawResponseDiskCache(appContext, "sync_data_api", 700, LYRICS_CACHE_MAX_AGE_MS);
-        openDbPrefs = appContext == null
-                ? null
-                : appContext.getSharedPreferences(OPENDB_PREFS, Context.MODE_PRIVATE);
         verdicts = new TrackLyricsVerdict(appContext);
         restoreSpotifyToken();
     }
@@ -365,11 +345,6 @@ final class LyricsRepository {
             TrackSnapshot track
     ) {
         String isrc = firstNonEmpty(track == null ? "" : track.isrc, result == null ? "" : result.isrc);
-        if (result != null
-                && !result.contributors.isEmpty()
-                && !TrackSnapshot.normalizeIsrc(isrc).isEmpty()) {
-            return true;
-        }
         return LyricsProviderSelectionPlan.shouldRecheckCachedResult(result, settings, isrc);
     }
 
@@ -426,7 +401,7 @@ final class LyricsRepository {
             return;
         }
         if (cached != null) {
-            emitLog(key, callback, "cache hit: base lyrics served immediately; rechecking OpenDB sync-data in background", request);
+            emitLog(key, callback, "cache hit: base lyrics served immediately; rechecking ISRC providers in background", request);
             callback.onLyricsLoaded(
                     key,
                     withBlockedTypeHint(withoutCachedContributorIdentities(cached), key, null)
@@ -440,7 +415,6 @@ final class LyricsRepository {
 
         LyricsResult memoryCached = cached;
         latestLyricsRequest.submit(request, () -> {
-            syncMetadataReportScope.set(new SyncMetadataReportScope());
             LogSink log = message -> { request.throwIfCancelled(); emitLog(key, callback, message); };
             LyricsResult reusableCached = memoryCached;
             try {
@@ -460,8 +434,7 @@ final class LyricsRepository {
                         && !shouldRevalidateCachedResult(reusableCached, providerSettings, track)) {
                     LyricsResult safeCached = privacySafeContributorFallback(reusableCached);
                     putMemoryCachedLyrics(key, safeCached);
-                    log.write("disk cache hit: provider=" + reusableCached.providerId
-                            + " / contributors=" + reusableCached.contributors.size());
+                    log.write("disk cache hit: provider=" + reusableCached.providerId);
                     LyricsResult finalCached = safeCached;
                     postLyricsIfCurrent(requestGeneration, callback, key, finalCached);
                     requestSpotifyArtwork(track, safeCached, key, callback, request);
@@ -470,7 +443,7 @@ final class LyricsRepository {
                 }
                 if (reusableCached != null) {
                     putMemoryCachedLyrics(key, reusableCached);
-                    log.write("base lyrics disk cache hit: served immediately; rechecking OpenDB sync-data in background");
+                    log.write("base lyrics disk cache hit: served immediately; rechecking ISRC providers in background");
                     if (memoryCached == null) {
                         LyricsResult finalCached = withoutCachedContributorIdentities(reusableCached);
                         postLyricsIfCurrent(requestGeneration, callback, key, finalCached);
@@ -504,7 +477,7 @@ final class LyricsRepository {
                 if (shouldPublishRevalidatedLyrics(cachedPresentation, result)) {
                     postLyricsIfCurrent(requestGeneration, callback, key, result);
                 } else {
-                    log.write("background sync-data recheck complete: cached lyrics kept");
+                    log.write("background recheck complete: cached lyrics kept");
                 }
                 wordSync.request(track, key, result, callback, false);
             } catch (Exception error) {
@@ -514,8 +487,7 @@ final class LyricsRepository {
                     LyricsResult safeFallback = privacySafeContributorFallback(reusableCached);
                     putMemoryCachedLyrics(key, safeFallback);
                     postLyricsIfCurrent(requestGeneration, callback, key, safeFallback);
-                    log.write("background sync-data recheck error: " + message
-                            + "; cached timing kept with anonymous contributor fallback");
+                    log.write("background recheck error: " + message + "; cached lyrics kept");
                     return;
                 }
                 log.write("error: " + message);
@@ -524,8 +496,6 @@ final class LyricsRepository {
                         callback.onLyricsError(key, message);
                     }
                 });
-            } finally {
-                syncMetadataReportScope.remove();
             }
         });
     }
@@ -565,16 +535,10 @@ final class LyricsRepository {
     }
 
     void clearCache() {
-        syncMetadataReportGeneration.incrementAndGet();
         clearMemoryLyricsCache();
         if (diskCache != null) {
             diskCache.clear();
         }
-        if (syncDataResponseCache != null) {
-            syncDataResponseCache.clear();
-        }
-        clearOpenDbCache();
-        markSyncDataServerCacheBypass("");
     }
 
     void clearCacheForTrack(String trackKey) {
@@ -582,73 +546,10 @@ final class LyricsRepository {
         if (key.isEmpty()) {
             return;
         }
-        syncMetadataReportGeneration.incrementAndGet();
         removeMemoryCachedLyrics(key);
         if (diskCache != null) {
             diskCache.remove(key);
         }
-    }
-
-    void clearSyncDataCacheForIsrc(String isrc) {
-        syncMetadataReportGeneration.incrementAndGet();
-        if (syncDataResponseCache == null) {
-            return;
-        }
-        for (LyricsProviderSettings.Provider provider : LyricsProviderSettings.PROVIDERS) {
-            String key = syncDataCacheKey(isrc, provider.id);
-            if (!key.isEmpty()) syncDataResponseCache.remove(key);
-        }
-        clearOpenDbCache();
-        markSyncDataServerCacheBypass(TrackSnapshot.normalizeIsrc(isrc));
-    }
-
-    private void clearOpenDbCache() {
-        if (openDbPrefs == null) {
-            return;
-        }
-        openDbPrefs.edit()
-                .remove(KEY_OPENDB_PROVIDER_MAP)
-                .remove(KEY_OPENDB_FETCHED_AT_MS)
-                .remove(KEY_OPENDB_SIGNATURE)
-                .remove(KEY_OPENDB_BASE_DATE)
-                .remove(KEY_OPENDB_UNAVAILABLE_UNTIL_MS)
-                .apply();
-    }
-
-    private synchronized void markSyncDataServerCacheBypass(String normalizedIsrc) {
-        long expiresAt = System.currentTimeMillis() + SYNC_DATA_SERVER_CACHE_BYPASS_MS;
-        String key = normalizedIsrc == null ? "" : normalizedIsrc.trim();
-        if (key.isEmpty()) {
-            syncDataServerCacheBypassAllUntilMs = expiresAt;
-            syncDataServerCacheBypassUntil.clear();
-            return;
-        }
-        syncDataServerCacheBypassUntil.put(key, expiresAt);
-    }
-
-    private synchronized boolean shouldBypassSyncDataServerCache(String normalizedIsrc) {
-        long now = System.currentTimeMillis();
-        if (syncDataServerCacheBypassAllUntilMs > now) {
-            return true;
-        }
-        if (syncDataServerCacheBypassAllUntilMs > 0L) {
-            syncDataServerCacheBypassAllUntilMs = 0L;
-        }
-
-        String key = normalizedIsrc == null ? "" : normalizedIsrc.trim();
-        if (key.isEmpty()) {
-            return false;
-        }
-
-        Long expiresAt = syncDataServerCacheBypassUntil.get(key);
-        if (expiresAt == null) {
-            return false;
-        }
-        if (expiresAt <= now) {
-            syncDataServerCacheBypassUntil.remove(key);
-            return false;
-        }
-        return true;
     }
 
     void clearSpotifyTokenCache() {
@@ -681,7 +582,7 @@ final class LyricsRepository {
                     // so a namesake keeps its real score instead of being pushed out of sight.
                     candidate.score = scoringTrack == null
                             ? 0.0
-                            : scoreCandidate(scoringTrack, candidate, null, false);
+                            : scoreCandidate(scoringTrack, candidate, false);
                 }
                 candidates.sort(this::compareLrclibCandidates);
                 List<ManualLrclibCandidate> result = new ArrayList<>();
@@ -873,10 +774,10 @@ final class LyricsRepository {
     ) throws Exception {
         boolean hasCachedIsrc = cachedBase != null && !cachedBase.isrc.isEmpty();
         log.write(embeddedSpotify
-                ? "flow: native player ISRC -> sync-data -> configured lyrics providers"
+                ? "flow: native player ISRC -> configured lyrics providers"
                 : hasCachedIsrc
-                ? "flow: cached ISRC -> sync-data recheck -> cached LRCLIB lyrics"
-                : "flow: Spotify Web API search -> sync-data -> LRCLIB source/search -> Unison fallback");
+                ? "flow: cached ISRC -> configured lyrics providers"
+                : "flow: Spotify Web API search -> configured lyrics providers");
         SpotifyTrackMatch spotifyMatch = null;
         if (hasCachedIsrc) {
             log.write("spotify lookup skipped: cached ISRC=" + cachedBase.isrc
@@ -920,96 +821,14 @@ final class LyricsRepository {
             publishResolvedMetadata(trackKey, isrc, spotifyTrackId, callback);
         }
 
-        LyricsProviderSettings.Snapshot providerSettings = lyricsProviderSettings.snapshotForTrack(trackKey);
-        if (cachedBase != null) {
-            Set<String> syncDataProviders = isrc.isEmpty()
-                    ? Collections.emptySet()
-                    : availableSyncDataProviders(isrc, log);
-            String preferredSyncProvider = providerSettings.preferSyncDataProvider
-                    ? LyricsProviderSelectionPlan.preferredIvLyricsSyncProviderId(
-                    providerSettings,
-                    syncDataProviders
-            )
-                    : "";
-            boolean cachedProviderIsPreferred = !preferredSyncProvider.isEmpty()
-                    && preferredSyncProvider.equals(cachedBase.providerId);
-            if (!preferredSyncProvider.isEmpty()
-                    && (!cachedProviderIsPreferred || !cachedBase.karaoke)) {
-                if (cachedProviderIsPreferred
-                        && LyricsProviderSelectionPlan.canApplyIvLyricsSyncToCachedResult(
-                        cachedBase,
-                        providerSettings
-                )) {
-                    SyncDataResult syncData = fetchSyncData(
-                            isrc,
-                            preferredSyncProvider,
-                            track,
-                            spotifyMatch,
-                            log,
-                            !cachedBase.contributors.isEmpty()
-                    );
-                    return applySyncDataToCachedBase(cachedBase, syncData, configProviderLabel(preferredSyncProvider), track, isrc, spotifyTrackId, log)
-                            .withSelection(
-                                    cachedBase.providerId,
-                                    providerSettings.cacheKeyForProvider(cachedBase.providerId)
-                            );
-                }
-                log.write("cached provider " + cachedBase.providerId
-                        + " replaced by OpenDB sync-data provider " + preferredSyncProvider);
-                return selectLyricsProvider(
-                        track,
-                        isrc,
-                        spotifyTrackId,
-                        spotifyMatch,
-                        trackKey,
-                        requestGeneration,
-                        callback,
-                        log
-                );
-            }
-            if (LyricsProviderSelectionPlan.canApplyIvLyricsSyncToCachedResult(cachedBase, providerSettings)) {
-                SyncDataResult syncData = isrc.isEmpty()
-                        ? null
-                        : fetchSyncData(
-                                isrc,
-                                cachedBase.providerId,
-                                track,
-                                spotifyMatch,
-                                log,
-                                !cachedBase.contributors.isEmpty()
-                        );
-                return applySyncDataToCachedBase(cachedBase, syncData, configProviderLabel(cachedBase.providerId), track, isrc, spotifyTrackId, log)
-                        .withSelection(
-                                cachedBase.providerId,
-                                providerSettings.cacheKeyForProvider(cachedBase.providerId)
-                        );
-            }
-            if (cachedBase.karaoke
-                    && !cachedBase.contributors.isEmpty()
-                    && syncDataProviders.contains(cachedBase.providerId)
-                    && !isrc.isEmpty()) {
-                SyncDataResult currentSyncData = fetchSyncData(isrc, cachedBase.providerId, track, spotifyMatch, log, true);
-                if (currentSyncData != null) {
-                    log.write("sync-data contributors refreshed for cached lyrics: count="
-                            + currentSyncData.contributors.size());
-                    return withContributors(
-                            cachedBase,
-                            currentSyncData.contributors,
-                            currentSyncData.syncType,
-                            currentSyncData.syncPoints
-                    )
-                            .withSelection(
-                                    cachedBase.providerId,
-                                    providerSettings.cacheKeyForProvider(cachedBase.providerId)
-                            );
-                }
-                log.write("sync-data contributor refresh failed; using anonymous contributor fallback");
-            }
-            log.write("OpenDB sync-data priority unchanged; cached provider kept: " + cachedBase.providerId);
+        if (cachedBase != null
+                && (cachedBase.karaoke
+                || isrc.isEmpty()
+                || isrc.equalsIgnoreCase(cachedBase.isrc))) {
             return privacySafeContributorFallback(cachedBase).withMetadata(isrc, spotifyTrackId);
         }
 
-        return selectLyricsProvider(
+        LyricsResult selected = selectLyricsProvider(
                 track,
                 isrc,
                 spotifyTrackId,
@@ -1019,6 +838,10 @@ final class LyricsRepository {
                 callback,
                 log
         );
+        if (cachedBase != null && (selected == null || selected.lines.isEmpty())) {
+            return privacySafeContributorFallback(cachedBase).withMetadata(isrc, spotifyTrackId);
+        }
+        return selected;
     }
 
     private LyricsResult selectLyricsProvider(
@@ -1032,11 +855,9 @@ final class LyricsRepository {
             LogSink log
     ) {
         LyricsProviderSettings.Snapshot settings = lyricsProviderSettings.snapshotForTrack(trackKey);
-        Set<String> syncDataProviders = availableSyncDataProviders(isrc, log);
-        LyricsProviderSelectionPlan plan = LyricsProviderSelectionPlan.create(settings, syncDataProviders);
+        LyricsProviderSelectionPlan plan = LyricsProviderSelectionPlan.create(settings);
         log.write("provider policy: " + (settings.typeFirst ? "karaoke -> synced -> plain" : "provider first")
-                + " / order=" + providerIds(plan.providers)
-                + " / opendb=" + syncDataProviders);
+                + " / order=" + providerIds(plan.providers));
 
         Map<String, ProviderCandidate> attempts = new HashMap<>();
         // Lookups start in the configured order, three at a time; results are still taken in
@@ -1062,7 +883,7 @@ final class LyricsRepository {
                     wordSyncFallbackChecked = true;
                     LyricsProviderSettings.ProviderConfig lrcRed = settings.config(LyricsProviderSettings.PROVIDER_LRC_RED);
                     ProviderCandidate lrcRedCandidate = loadProviderOnce(attempts, lrcRed, track, isrc, spotifyTrackId,
-                            spotifyMatch, syncDataProviders, trackKey, requestGeneration, callback, log, lookups);
+                            spotifyMatch, trackKey, requestGeneration, callback, log, lookups);
                     LyricsResult fallback = lrcRedCandidate == null ? null
                             : lrcRed.synced && lrcRedCandidate.synced != null ? lrcRedCandidate.synced
                             : lrcRed.plain ? lrcRedCandidate.plain : null;
@@ -1090,7 +911,6 @@ final class LyricsRepository {
                         isrc,
                         spotifyTrackId,
                         spotifyMatch,
-                        syncDataProviders,
                         trackKey,
                         requestGeneration,
                         callback,
@@ -1338,7 +1158,6 @@ final class LyricsRepository {
             String isrc,
             String spotifyTrackId,
             SpotifyTrackMatch spotifyMatch,
-            Set<String> syncDataProviders,
             String trackKey,
             long requestGeneration,
             Callback callback,
@@ -1358,10 +1177,7 @@ final class LyricsRepository {
             if (isConcurrentProvider(config.provider.id)) {
                 candidate = lookups.await(config);
             } else if (LyricsProviderSettings.PROVIDER_LRCLIB.equals(config.provider.id)) {
-                SyncDataResult syncData = !isrc.isEmpty() && config.karaoke && syncDataProviders.contains(config.provider.id)
-                        ? fetchSyncData(isrc, config.provider.id, track, spotifyMatch, log)
-                        : null;
-                result = loadLrclibProvider(track, isrc, spotifyTrackId, spotifyMatch, syncData, log);
+                result = loadLrclibProvider(track, isrc, spotifyTrackId, spotifyMatch, log);
             } else if (isPlatformProvider(config.provider.id)) {
                 // On demand, not in the parallel window: the open libraries answer first, and asking
                 // three catalogues on every play would cost three searches for nothing.
@@ -1373,37 +1189,6 @@ final class LyricsRepository {
         }
         if (candidate == null && result != null && !result.lines.isEmpty()) {
             candidate = candidateFromResult(result);
-        }
-        if (candidate != null
-                && !LyricsProviderSettings.PROVIDER_LRCLIB.equals(config.provider.id)
-                && config.karaoke
-                && !isrc.isEmpty()
-                && syncDataProviders.contains(config.provider.id)) {
-            LyricsResult base = candidate.synced != null ? candidate.synced
-                    : (candidate.plain != null ? candidate.plain : candidate.karaoke);
-            if (base == null) {
-                attempts.put(config.provider.id, candidate);
-                return candidate;
-            }
-            SyncDataResult syncData = fetchSyncData(
-                    isrc,
-                    config.provider.id,
-                    track,
-                    spotifyMatch,
-                    log
-            );
-            LyricsResult applied = applySyncDataToCachedBase(
-                    base,
-                    syncData,
-                    config.provider.label,
-                    track,
-                    isrc,
-                    spotifyTrackId,
-                    log
-            );
-            if (applied != null && applied.karaoke) {
-                candidate = new ProviderCandidate(applied, candidate.synced, candidate.plain);
-            }
         }
         attempts.put(config.provider.id, candidate);
         return candidate;
@@ -1650,25 +1435,6 @@ final class LyricsRepository {
         return false;
     }
 
-    private Set<String> availableSyncDataProviders(String isrc, LogSink log) {
-        String normalized = TrackSnapshot.normalizeIsrc(isrc);
-        if (normalized.isEmpty()) return Collections.emptySet();
-        try {
-            JSONObject providerMap = loadOpenDbProviderMap(log);
-            if (providerMap == null) return Collections.emptySet();
-            Set<String> result = new LinkedHashSet<>();
-            Iterator<String> providers = providerMap.keys();
-            while (providers.hasNext()) {
-                String provider = providers.next().trim().toLowerCase(Locale.ROOT);
-                if (jsonArrayContains(providerMap.optJSONArray(provider), normalized)) result.add(provider);
-            }
-            return result;
-        } catch (Exception error) {
-            log.write("sync-data opendb error: " + error.getMessage());
-            return Collections.emptySet();
-        }
-    }
-
     private String providerIds(List<LyricsProviderSettings.ProviderConfig> providers) {
         List<String> ids = new ArrayList<>();
         for (LyricsProviderSettings.ProviderConfig provider : providers) ids.add(provider.provider.id);
@@ -1685,18 +1451,15 @@ final class LyricsRepository {
             String isrc,
             String spotifyTrackId,
             SpotifyTrackMatch spotifyMatch,
-            SyncDataResult syncData,
             LogSink log
     ) {
-        LrclibCandidate candidate = findPlaybackLrclibCandidate(track, spotifyMatch, syncData, log);
-        boolean loadedFromSyncSource = candidate != null && candidate.loadedFromSyncSource;
+        LrclibCandidate candidate = findPlaybackLrclibCandidate(track, spotifyMatch, log);
 
         if (candidate == null) {
             log.write("result: no LRCLIB candidate selected");
             return null;
         }
-        log.write("lrclib selected: " + describeLrclibCandidate(candidate)
-                + (loadedFromSyncSource ? " / source=sync-data.lrclibId" : " / source=search"));
+        log.write("lrclib selected: " + describeLrclibCandidate(candidate) + " / source=search");
 
         List<LyricsLine> baseLines;
         boolean lineSynced = candidate.useSyncedLyrics();
@@ -1717,52 +1480,10 @@ final class LyricsRepository {
         log.write("lyrics base: lines=" + baseLines.size()
                 + " / " + (lineSynced ? "LRCLIB synced" : "LRCLIB plain"));
 
-        if (syncData != null) {
-            SyncDataApplier.ApplyResult applied = SyncDataApplier.applyWithDiagnostics(
-                    baseLines,
-                    syncData.syncBody,
-                    track,
-                    LRCLIB_PROVIDER_ID,
-                    candidate.id
-            );
-            for (String diagnostic : applied.diagnostics) {
-                log.write("sync-data apply: " + diagnostic);
-            }
-            List<LyricsLine> karaoke = applied.lines;
-            if (embeddedSpotify) Log.i("ivLyricsSync", "Applied timing: lines=" + karaoke.size()
-                    + " / points=" + syncData.syncPoints);
-            if (!karaoke.isEmpty()) {
-                log.write("sync-data applied: karaoke lines=" + karaoke.size()
-                        + " / vocalParts=" + countVocalParts(karaoke));
-                return new LyricsResult(
-                        karaoke,
-                        "ivLyrics sync-data + LRCLIB",
-                        ui(loadedFromSyncSource
-                                ? "repo.detail.sync_applied_direct"
-                                : "repo.detail.sync_applied_search"),
-                        true,
-                        isrc,
-                        spotifyTrackId,
-                        syncData.contributors,
-                        syncData.syncType,
-                        syncData.syncPoints
-                );
-            }
-            log.write("sync-data apply failed: falling back to LRCLIB line lyrics");
-            if (!syncData.contributors.isEmpty()) {
-                log.write("sync-data contributors ignored: sync-data was not applied");
-            }
-        }
-
-        String detail = isrc.isEmpty()
-                ? ui("repo.detail.no_spotify_isrc")
-                : (syncData == null
-                ? ui("repo.detail.no_sync_data")
-                : ui("repo.detail.sync_apply_failed"));
         return new LyricsResult(
                 baseLines,
                 lineSynced ? "LRCLIB synced" : "LRCLIB plain",
-                detail,
+                "",
                 false,
                 isrc,
                 spotifyTrackId,
@@ -1771,7 +1492,7 @@ final class LyricsRepository {
     }
 
     private LrclibCandidate findPlaybackLrclibCandidate(
-            TrackSnapshot track, SpotifyTrackMatch spotifyMatch, SyncDataResult syncData, LogSink log
+            TrackSnapshot track, SpotifyTrackMatch spotifyMatch, LogSink log
     ) {
         String customBase = lyricsProviderSettings.lrclibPlaybackEndpoint();
         List<String> bases = new ArrayList<>();
@@ -1782,15 +1503,7 @@ final class LyricsRepository {
             LrclibPlaybackStage stage = new LrclibPlaybackStage(base, lrclibPlaybackConnections);
             log.write("lrclib playback stage: " + (stage.custom ? "custom" : "official"));
             try {
-                long sourceId = syncData != null && syncData.hasLrclibSource() ? syncData.lrclibId() : 0L;
-                if (sourceId > 0L) {
-                    LrclibCandidate direct = fetchPlaybackLrclibCandidate(stage, "/get/" + sourceId, syncData, log);
-                    if (direct != null && (stage.custom || direct.id == sourceId)) {
-                        direct.loadedFromSyncSource = true;
-                        return direct;
-                    }
-                }
-                LrclibCandidate candidate = searchBestCandidate(stage, track, spotifyMatch, syncData, log);
+                LrclibCandidate candidate = searchBestCandidate(stage, track, spotifyMatch, log);
                 if (candidate != null) return candidate;
             } catch (Exception error) {
                 RequestCancellation.check();
@@ -1798,64 +1511,6 @@ final class LyricsRepository {
             }
         }
         return null;
-    }
-
-    private LyricsResult applySyncDataToCachedBase(
-            LyricsResult cachedBase,
-            SyncDataResult syncData,
-            String providerName,
-            TrackSnapshot track,
-            String isrc,
-            String spotifyTrackId,
-            LogSink log
-    ) {
-        List<LyricsLine> baseLines = cachedBase.lines;
-        log.write("lyrics base: lines=" + baseLines.size() + " / source=cache");
-        if (syncData != null) {
-            SyncDataApplier.ApplyResult applied = SyncDataApplier.applyWithDiagnostics(baseLines, syncData.syncBody, track);
-            if (embeddedSpotify) Log.i("ivLyricsSync", "Applied cached timing: lines=" + applied.lines.size()
-                    + " / points=" + syncData.syncPoints);
-            for (String diagnostic : applied.diagnostics) {
-                log.write("sync-data apply: " + diagnostic);
-            }
-            if (!applied.lines.isEmpty()) {
-                log.write("sync-data applied to cached lyrics: karaoke lines=" + applied.lines.size()
-                        + " / vocalParts=" + countVocalParts(applied.lines));
-                return new LyricsResult(
-                        applied.lines,
-                        "ivLyrics sync-data + " + providerName,
-                        ui("repo.detail.sync_applied_search"),
-                        true,
-                        isrc,
-                        spotifyTrackId,
-                        syncData.contributors,
-                        syncData.syncType,
-                        syncData.syncPoints
-                );
-            }
-            log.write("sync-data apply failed for cached lyrics: keeping provider line lyrics");
-        }
-
-        String detail = isrc.isEmpty()
-                ? ui("repo.detail.no_spotify_isrc")
-                : (syncData == null ? cachedBase.detail : ui("repo.detail.sync_apply_failed"));
-        return new LyricsResult(
-                baseLines,
-                cachedBase.providerLabel,
-                detail,
-                false,
-                firstNonEmpty(isrc, cachedBase.isrc),
-                firstNonEmpty(spotifyTrackId, cachedBase.spotifyTrackId),
-                syncData == null
-                        ? privacySafeContributorFallback(cachedBase).contributors
-                        : syncData.contributors,
-                cachedBase.providerId,
-                cachedBase.selectionPolicyKey,
-                cachedBase.syncType,
-                cachedBase.syncPoints,
-                cachedBase.pronunciationProviderLabel,
-                cachedBase.translationProviderLabel
-        );
     }
 
     private boolean shouldPublishRevalidatedLyrics(LyricsResult cached, LyricsResult refreshed) {
@@ -2144,7 +1799,6 @@ final class LyricsRepository {
             LrclibPlaybackStage stage,
             TrackSnapshot track,
             SpotifyTrackMatch spotifyMatch,
-            SyncDataResult syncData,
             LogSink log
     ) throws Exception {
         List<LrclibCandidate> candidates = new ArrayList<>();
@@ -2155,11 +1809,11 @@ final class LyricsRepository {
         for (TrackSnapshot searchTrack : searchTracks) {
             Map<String, String> metadata = buildStructuredQuery(searchTrack);
             if (searchTrack.durationMs > 0L) metadata.put("duration", String.valueOf(searchTrack.durationMs / 1000.0));
-            LrclibCandidate direct = fetchPlaybackLrclibCandidate(stage, "/get?" + encodeParams(metadata), syncData, log);
+            LrclibCandidate direct = fetchPlaybackLrclibCandidate(stage, "/get?" + encodeParams(metadata), log);
             if (direct != null) {
                 appendUniqueCandidates(candidates, Collections.singletonList(direct));
-                LrclibCandidate best = rankPlaybackLrclibCandidates(track, spotifySearchTrack, syncData, candidates, log);
-                if (canFinishLrclibSearch(best, syncData, candidates)) return best;
+                LrclibCandidate best = rankPlaybackLrclibCandidates(track, spotifySearchTrack, candidates, log);
+                if (canFinishLrclibSearch(best)) return best;
             }
             List<Map<String, String>> queries = new ArrayList<>();
             queries.add(buildStructuredQuery(searchTrack));
@@ -2167,21 +1821,20 @@ final class LyricsRepository {
             queries.add(Collections.singletonMap("q", searchTrack.title + " " + searchTrack.artist));
             queries.add(Collections.singletonMap("q", searchTrack.title));
             for (Map<String, String> query : queries) {
-                appendUniqueCandidates(candidates, searchPlaybackLrclib(stage, query, syncData, log));
-                LrclibCandidate best = rankPlaybackLrclibCandidates(track, spotifySearchTrack, syncData, candidates, log);
-                if (canFinishLrclibSearch(best, syncData, candidates)) return best;
+                appendUniqueCandidates(candidates, searchPlaybackLrclib(stage, query, log));
+                LrclibCandidate best = rankPlaybackLrclibCandidates(track, spotifySearchTrack, candidates, log);
+                if (canFinishLrclibSearch(best)) return best;
             }
         }
-        return rankPlaybackLrclibCandidates(track, spotifySearchTrack, syncData, candidates, log);
+        return rankPlaybackLrclibCandidates(track, spotifySearchTrack, candidates, log);
     }
 
-    private boolean canFinishLrclibSearch(LrclibCandidate best, SyncDataResult syncData, List<LrclibCandidate> candidates) {
-        return best != null && !needsLegacySyncLineShapeMatch(syncData, candidates)
-                && (best.instrumental || best.useSyncedLyrics() || !shouldPreferSyncedLrclibFallback(syncData));
+    private boolean canFinishLrclibSearch(LrclibCandidate best) {
+        return best != null && (best.instrumental || best.useSyncedLyrics());
     }
 
     private LrclibCandidate rankPlaybackLrclibCandidates(
-            TrackSnapshot track, TrackSnapshot spotifySearchTrack, SyncDataResult syncData,
+            TrackSnapshot track, TrackSnapshot spotifySearchTrack,
             List<LrclibCandidate> candidates, LogSink log
     ) {
         if (candidates.isEmpty()) {
@@ -2190,12 +1843,11 @@ final class LyricsRepository {
         }
 
         for (LrclibCandidate candidate : candidates) {
-            decorateCandidateForSyncData(candidate, syncData);
             candidate.albumMatchScore = 0.0;
-            double fromTrack = scoreCandidate(track, candidate, syncData);
+            double fromTrack = scoreCandidate(track, candidate);
             double fromSpotify = spotifySearchTrack == null
                     ? fromTrack
-                    : scoreCandidate(spotifySearchTrack, candidate, syncData);
+                    : scoreCandidate(spotifySearchTrack, candidate);
             candidate.score = Math.max(fromTrack, fromSpotify);
             candidate.rejectedAsDifferentRecording = candidate.score <= REJECTED_CANDIDATE_SCORE;
         }
@@ -2214,33 +1866,18 @@ final class LyricsRepository {
                     + " (e.g. \"" + worst.trackName + "\" / \"" + worst.artistName + "\""
                     + " / " + fmt(worst.durationSeconds) + "s)");
         }
-        if (syncData != null && !syncData.lineCharCounts().isEmpty()) {
-            log.write("lrclib sync-data exact line-shape candidates="
-                    + countSyncLineExactCandidates(candidates));
-        }
         log.write("lrclib ranked candidates:");
         for (int index = 0; index < Math.min(5, candidates.size()); index++) {
             LrclibCandidate candidate = candidates.get(index);
             log.write("  #" + (index + 1)
                     + " score=" + fmt(candidate.score)
                     + " album=" + fmt(candidate.albumMatchScore)
-                    + " sourceScore=" + candidate.syncSourceMatchScore
-                    + " syncLineExact=" + candidate.syncLineExactMatch
-                    + " preferred=" + candidate.preferredLyricsSource
                     + " " + describeLrclibCandidate(candidate)
                     + (candidate.rejectedAsDifferentRecording ? " [different recording]" : ""));
-        }
-        if (shouldPreferLegacyExactSyncLineShape(syncData)) {
-            LrclibCandidate exact = selectLegacyExactLineShapeCandidate(track, candidates, log);
-            if (exact != null) {
-                return exact;
-            }
-            log.write("lrclib legacy sync-data: no exact line-shape candidate found; using ranked fallback");
         }
         LrclibCandidate best = selectSyncedFallbackCandidate(
                 track,
                 spotifySearchTrack,
-                syncData,
                 candidates,
                 candidates.get(0),
                 log
@@ -2252,7 +1889,7 @@ final class LyricsRepository {
                     + describeLrclibCandidate(best));
             return null;
         }
-        if (best.score <= 2.2 && best.syncSourceMatchScore <= 0 && !best.syncLineExactMatch) {
+        if (best.score <= 2.2) {
             log.write("lrclib selected: rejected top candidate, score below threshold: " + fmt(best.score));
             return null;
         }
@@ -2353,84 +1990,6 @@ final class LyricsRepository {
         );
     }
 
-    private boolean needsLegacySyncLineShapeMatch(SyncDataResult syncData, List<LrclibCandidate> candidates) {
-        if (!shouldPreferLegacyExactSyncLineShape(syncData)) {
-            return false;
-        }
-        return !hasSyncLineExactCandidate(candidates, syncData);
-    }
-
-    private boolean shouldPreferLegacyExactSyncLineShape(SyncDataResult syncData) {
-        return syncData != null
-                && !syncData.lineCharCounts().isEmpty()
-                && syncData.lrclibId() <= 0L
-                && syncData.sourceLineCharCounts().isEmpty();
-    }
-
-    private LrclibCandidate selectLegacyExactLineShapeCandidate(
-            TrackSnapshot track,
-            List<LrclibCandidate> candidates,
-            LogSink log
-    ) {
-        if (candidates == null || candidates.isEmpty()) {
-            return null;
-        }
-
-        List<LrclibCandidate> exactCandidates = new ArrayList<>();
-        for (LrclibCandidate candidate : candidates) {
-            if (candidate != null && candidate.syncLineExactMatch) {
-                exactCandidates.add(candidate);
-            }
-        }
-        if (exactCandidates.isEmpty()) {
-            return null;
-        }
-
-        exactCandidates.sort((left, right) -> compareLegacyExactLineShapeCandidates(track, left, right));
-        LrclibCandidate selected = exactCandidates.get(0);
-        log.write("lrclib legacy sync-data: selected exact line-shape candidate"
-                + " / group=" + legacyExactLineShapeGroup(selected)
-                + " / withinDuration=" + isWithinDurationTolerance(track, selected)
-                + " / " + describeLrclibCandidate(selected));
-        return selected;
-    }
-
-    private int compareLegacyExactLineShapeCandidates(
-            TrackSnapshot track,
-            LrclibCandidate left,
-            LrclibCandidate right
-    ) {
-        int group = Integer.compare(legacyExactLineShapeGroup(right), legacyExactLineShapeGroup(left));
-        if (group != 0) return group;
-
-        int durationWithin = Boolean.compare(
-                isWithinDurationTolerance(track, right),
-                isWithinDurationTolerance(track, left)
-        );
-        if (durationWithin != 0) return durationWithin;
-
-        int durationDiff = Double.compare(durationDiffSeconds(track, left), durationDiffSeconds(track, right));
-        if (durationDiff != 0) return durationDiff;
-
-        return compareLrclibCandidates(left, right);
-    }
-
-    private int legacyExactLineShapeGroup(LrclibCandidate candidate) {
-        if (candidate == null) {
-            return 0;
-        }
-        if (candidate.hasOriginalLyricsScript && candidate.exactSyncedLineMatch) {
-            return 4;
-        }
-        if (candidate.hasOriginalLyricsScript && candidate.exactPlainLineMatch) {
-            return 3;
-        }
-        if (candidate.exactSyncedLineMatch) {
-            return 2;
-        }
-        return candidate.exactPlainLineMatch ? 1 : 0;
-    }
-
     private boolean isWithinDurationTolerance(TrackSnapshot track, LrclibCandidate candidate) {
         return durationDiffSeconds(track, candidate) <= DURATION_TOLERANCE_SECONDS;
     }
@@ -2440,32 +1999,6 @@ final class LyricsRepository {
             return Double.MAX_VALUE;
         }
         return Math.abs((track.durationMs / 1000.0) - candidate.durationSeconds);
-    }
-
-    private boolean hasSyncLineExactCandidate(List<LrclibCandidate> candidates, SyncDataResult syncData) {
-        if (candidates == null || candidates.isEmpty() || syncData == null) {
-            return false;
-        }
-        for (LrclibCandidate candidate : candidates) {
-            decorateCandidateForSyncData(candidate, syncData);
-            if (candidate.syncLineExactMatch) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private int countSyncLineExactCandidates(List<LrclibCandidate> candidates) {
-        int count = 0;
-        if (candidates == null) {
-            return count;
-        }
-        for (LrclibCandidate candidate : candidates) {
-            if (candidate != null && candidate.syncLineExactMatch) {
-                count++;
-            }
-        }
-        return count;
     }
 
     private void appendUniqueCandidates(List<LrclibCandidate> target, List<LrclibCandidate> next) {
@@ -2509,24 +2042,17 @@ final class LyricsRepository {
     }
 
     private int compareLrclibCandidates(LrclibCandidate left, LrclibCandidate right) {
-        int sourceScore = Integer.compare(right.syncSourceMatchScore, left.syncSourceMatchScore);
-        if (sourceScore != 0) return sourceScore;
-        int syncLine = Boolean.compare(right.syncLineExactMatch, left.syncLineExactMatch);
-        if (syncLine != 0) return syncLine;
-        int syncedLine = Boolean.compare(right.exactSyncedLineMatch, left.exactSyncedLineMatch);
-        if (syncedLine != 0) return syncedLine;
         return Double.compare(right.score, left.score);
     }
 
     private LrclibCandidate selectSyncedFallbackCandidate(
             TrackSnapshot track,
             TrackSnapshot spotifySearchTrack,
-            SyncDataResult syncData,
             List<LrclibCandidate> candidates,
             LrclibCandidate best,
             LogSink log
     ) {
-        if (best == null || candidates == null || candidates.isEmpty() || !shouldPreferSyncedLrclibFallback(syncData)) {
+        if (best == null || candidates == null || candidates.isEmpty()) {
             return best;
         }
         if (best.useSyncedLyrics()) {
@@ -2565,17 +2091,8 @@ final class LyricsRepository {
         return best;
     }
 
-    private boolean shouldPreferSyncedLrclibFallback(SyncDataResult syncData) {
-        return syncData == null
-                || (syncData.lrclibId() <= 0L
-                && syncData.lineCharCounts().isEmpty());
-    }
-
     private boolean passesLrclibSelectionThreshold(LrclibCandidate candidate) {
-        return candidate != null
-                && (candidate.score > 2.2
-                || candidate.syncSourceMatchScore > 0
-                || candidate.syncLineExactMatch);
+        return candidate != null && candidate.score > 2.2;
     }
 
     private boolean hasSyncedLyricsPayload(LrclibCandidate candidate) {
@@ -2639,12 +2156,12 @@ final class LyricsRepository {
     }
 
     private LrclibCandidate fetchPlaybackLrclibCandidate(
-            LrclibPlaybackStage stage, String suffix, SyncDataResult syncData, LogSink log
+            LrclibPlaybackStage stage, String suffix, LogSink log
     ) throws Exception {
         String response = getPlaybackLrclib(stage, suffix, log);
         if (response.trim().isEmpty()) return null;
         try {
-            return preparePlaybackLrclibCandidate(LrclibCandidate.fromJson(new JSONObject(response)), stage, syncData, log);
+            return preparePlaybackLrclibCandidate(LrclibCandidate.fromJson(new JSONObject(response)), stage);
         } catch (org.json.JSONException error) {
             log.write("lrclib get: invalid JSON payload");
             return null;
@@ -2652,7 +2169,7 @@ final class LyricsRepository {
     }
 
     private List<LrclibCandidate> searchPlaybackLrclib(
-            LrclibPlaybackStage stage, Map<String, String> params, SyncDataResult syncData, LogSink log
+            LrclibPlaybackStage stage, Map<String, String> params, LogSink log
     ) throws Exception {
         String response = getPlaybackLrclib(stage, "/search?" + encodeParams(params), log);
         List<LrclibCandidate> candidates = new ArrayList<>();
@@ -2663,7 +2180,7 @@ final class LyricsRepository {
                 RequestCancellation.check();
                 JSONObject object = array.optJSONObject(index);
                 if (object == null) continue;
-                LrclibCandidate candidate = preparePlaybackLrclibCandidate(LrclibCandidate.fromJson(object), stage, syncData, log);
+                LrclibCandidate candidate = preparePlaybackLrclibCandidate(LrclibCandidate.fromJson(object), stage);
                 if (candidate != null) candidates.add(candidate);
             }
         } catch (org.json.JSONException error) {
@@ -2673,68 +2190,19 @@ final class LyricsRepository {
     }
 
     private LrclibCandidate preparePlaybackLrclibCandidate(
-            LrclibCandidate candidate, LrclibPlaybackStage stage, SyncDataResult syncData, LogSink log
+            LrclibCandidate candidate, LrclibPlaybackStage stage
     ) {
         if (!candidate.hasLyrics() || candidate.trackName.isEmpty() || candidate.artistName.isEmpty()
                 || !Double.isFinite(candidate.durationSeconds) || candidate.durationSeconds < 0) return null;
-        boolean pinned = syncData != null && syncData.hasLrclibSource()
-                && (syncData.lrclibId() > 0 || !syncData.sourceLyricsFingerprint().isEmpty()
-                || !syncData.sourceLineCharCounts().isEmpty());
         if (stage.custom) {
-            long privateId = candidate.id;
-            // A mirror ID has no authority in LRCLIB. Only a saved source may supply a canonical ID.
+            // A mirror ID has no authority in LRCLIB.
             candidate = new LrclibCandidate(0L, candidate.trackName, candidate.artistName, candidate.albumName,
                     candidate.durationSeconds, candidate.instrumental, candidate.plainLyrics, candidate.syncedLyrics, candidate.isrc);
-            decorateCandidateForSyncData(candidate, syncData);
-            if (pinned) {
-                boolean contentEvidence = !syncData.sourceLyricsFingerprint().isEmpty()
-                        || !syncData.sourceLineCharCounts().isEmpty() || !syncData.lineCharCounts().isEmpty();
-                boolean differentId = syncData.lrclibId() > 0L && privateId != syncData.lrclibId();
-                if ((differentId && syncData.sourceLyricsFingerprint().isEmpty())
-                        || (contentEvidence ? !matchesPrivatePinnedSource(candidate, syncData) : privateId != syncData.lrclibId())) {
-                    log.write("lrclib custom: rejected conflicting pinned source");
-                    return null;
-                }
-                String validatedSource = candidate.preferredLyricsSource;
-                candidate = new LrclibCandidate(syncData.lrclibId(), candidate.trackName, candidate.artistName, candidate.albumName,
-                        candidate.durationSeconds, candidate.instrumental, candidate.plainLyrics, candidate.syncedLyrics, candidate.isrc);
-                decorateCandidateForSyncData(candidate, syncData);
-                candidate.preferredLyricsSource = validatedSource;
-            }
-        } else {
-            decorateCandidateForSyncData(candidate, syncData);
-            // Preserve official same-ID compatibility, but never choose another revision on metadata alone.
-            if (pinned && !candidate.syncSourceIdMatch) {
-                boolean fingerprint = !syncData.sourceLyricsFingerprint().isEmpty();
-                boolean counts = !syncData.sourceLineCharCounts().isEmpty();
-                if ((!fingerprint && !counts) || (fingerprint && !candidate.syncSourceTextMatch)
-                        || (counts && !candidate.syncSourceLineCountMatch)) return null;
-            }
         }
         List<LyricsLine> renderable = candidate.useSyncedLyrics()
                 ? LrcParser.parseSynced(candidate.syncedLyrics, secondsToMs(candidate.durationSeconds, 0L))
                 : LrcParser.parsePlain(candidate.plainLyrics);
         return candidate.instrumental || !renderable.isEmpty() ? candidate : null;
-    }
-
-    private boolean matchesPrivatePinnedSource(LrclibCandidate candidate, SyncDataResult syncData) {
-        String preferred = syncData.preferredLyricsSource();
-        String[] sources = {preferred, candidate.preferredLyricsSource, "synced", "plain"};
-        for (String source : sources) {
-            if (source.isEmpty() || ("synced".equals(source) ? candidate.syncedLyrics == null : candidate.plainLyrics == null)) continue;
-            String text = candidateComparableText(candidate, source, syncData.shouldNormalizeParentheticalLines());
-            List<Integer> counts = lineCharCounts(comparableLyricsLines(text, false, false));
-            if (!syncData.sourceLyricsFingerprint().isEmpty()
-                    && !syncData.sourceLyricsFingerprint().equals(lyricsFingerprint(text))) continue;
-            if (!syncData.sourceLineCharCounts().isEmpty() && !hasExactLineShape(syncData.sourceLineCharCounts(), counts)) continue;
-            // Timing rows may be merged. Source rows describe the saved text; legacy timing shape
-            // is evidence only when that stronger source description is absent.
-            if (syncData.sourceLineCharCounts().isEmpty() && syncData.sourceLyricsFingerprint().isEmpty()
-                    && !syncData.lineCharCounts().isEmpty() && !hasExactLineShape(syncData.lineCharCounts(), counts)) continue;
-            candidate.preferredLyricsSource = source;
-            return true;
-        }
-        return false;
     }
 
     private List<LrclibCandidate> searchLrclib(Map<String, String> params, String label, LogSink log) throws Exception {
@@ -2773,500 +2241,6 @@ final class LyricsRepository {
             log.write("lrclib direct error: id=" + lrclibId + " / " + error.getMessage());
             return null;
         }
-    }
-
-    private SyncDataResult fetchSyncData(String isrc, String providerId, TrackSnapshot track, SpotifyTrackMatch spotifyMatch, LogSink log) {
-        return fetchSyncData(isrc, providerId, track, spotifyMatch, log, false);
-    }
-
-    private SyncDataResult fetchSyncData(
-            String isrc,
-            String providerId,
-            TrackSnapshot track,
-            SpotifyTrackMatch spotifyMatch,
-            LogSink log,
-            boolean refreshContributorPrivacy
-    ) {
-        try {
-            String normalizedIsrc = TrackSnapshot.normalizeIsrc(isrc);
-            String normalizedProvider = providerId == null ? "" : providerId.trim().toLowerCase(Locale.ROOT);
-            if (normalizedIsrc.isEmpty() || LyricsProviderSettings.provider(normalizedProvider) == null) {
-                return null;
-            }
-            String cacheKey = syncDataCacheKey(isrc, normalizedProvider);
-            String cachedResponse = syncDataResponseCache == null ? "" : syncDataResponseCache.get(cacheKey);
-            boolean cachedIdentityRedacted = cachedResponse.contains("\"identityRedacted\":true");
-            if (!refreshContributorPrivacy && !cachedResponse.isEmpty() && !cachedIdentityRedacted) {
-                log.write("sync-data cache hit: isrc=" + normalizedIsrc);
-                return parseSyncDataResponse(cachedResponse, normalizedProvider, log, true);
-            }
-            if (cachedIdentityRedacted) {
-                log.write("sync-data timing cache hit; refreshing contributor privacy metadata");
-            }
-
-            boolean bypassServerCache = shouldBypassSyncDataServerCache(normalizedIsrc);
-            if (refreshContributorPrivacy) {
-                log.write("sync-data contributor privacy refresh: using current server privacy revision");
-            }
-            if (!cachedIdentityRedacted && !refreshContributorPrivacy) {
-                if (bypassServerCache) {
-                    if (isOpenDbUnavailable(log)) {
-                        log.write("sync-data opendb: unavailable after cache clear, skip direct sync-data request");
-                        return null;
-                    }
-                } else if (!shouldRequestSyncDataFromOpenDb(normalizedIsrc, normalizedProvider, log)) {
-                    return null;
-                }
-            }
-
-            Map<String, String> params = new HashMap<>();
-            params.put("isrc", normalizedIsrc);
-            params.put("provider", normalizedProvider);
-            params.put("request-version", SYNC_DATA_REQUEST_VERSION);
-            params.put("format", "6");
-            if (bypassServerCache) {
-                params.put("bypassCache", "1");
-            }
-            params.put("title", firstNonEmpty(spotifyMatch == null ? "" : spotifyMatch.title, track.title));
-            params.put("artist", firstNonEmpty(spotifyMatch == null ? "" : spotifyMatch.artist, track.artist));
-            params.put("album", firstNonEmpty(spotifyMatch == null ? "" : spotifyMatch.album, track.album));
-            String trackId = firstNonEmpty(spotifyMatch == null ? "" : spotifyMatch.spotifyId, track.trackId);
-            if (!trackId.isEmpty()) {
-                params.put("trackId", trackId);
-            }
-
-            SyncMetadataReportScope metadataScope = syncMetadataReportScope.get();
-            long metadataGeneration = syncMetadataReportGeneration.get();
-            String metadataFingerprint = SyncMetadataReportScope.fingerprint(params);
-            boolean reportMetadata = metadataScope == null
-                    || !metadataScope.isAccepted(metadataFingerprint, metadataGeneration);
-            if (reportMetadata) {
-                params.put("metadata", "1");
-                if (metadataScope != null) params.put("metadata_ack", "1");
-            }
-
-            log.write("sync-data request: " + describeParams(params));
-            Map<String, String> headers = syncDataHeaders();
-            log.write("sync-data headers: Origin=" + headers.get("Origin"));
-            Map<String, String> responseHeaders = new HashMap<>();
-            String response = get(SYNC_DATA_BASE + "?" + encodeParams(params), headers, responseHeaders);
-            SyncDataResult result = parseSyncDataResponse(response, normalizedProvider, log, false);
-            if (reportMetadata && metadataScope != null
-                    && "1".equals(responseHeaders.get("X-Sync-Metadata-Accepted"))) {
-                metadataScope.accept(metadataFingerprint, metadataGeneration, syncMetadataReportGeneration.get());
-            }
-            if (embeddedSpotify) Log.i("ivLyricsSync", "Sync response: provider=" + normalizedProvider
-                    + " / timing=" + (result != null) + " / points=" + (result == null ? 0 : result.syncPoints));
-            if (syncDataResponseCache != null && !cacheKey.isEmpty()) {
-                String persistentResponse = redactSyncDataContributorIdentitiesForCache(response);
-                if (!persistentResponse.isEmpty()) {
-                    syncDataResponseCache.put(cacheKey, persistentResponse);
-                }
-            }
-            return result;
-        } catch (Exception error) {
-            log.write("sync-data error: " + error.getMessage());
-            return null;
-        }
-    }
-
-    private boolean shouldRequestSyncDataFromOpenDb(String isrc, String provider, LogSink log) {
-        String normalizedIsrc = TrackSnapshot.normalizeIsrc(isrc);
-        String normalizedProvider = provider == null ? "" : provider.trim();
-        if (normalizedIsrc.isEmpty() || normalizedProvider.isEmpty()) {
-            return false;
-        }
-
-        try {
-            JSONObject providerMap = loadOpenDbProviderMap(log);
-            if (providerMap == null) {
-                log.write("sync-data opendb: unavailable, skip direct sync-data request");
-                return false;
-            }
-            JSONArray providerItems = providerMap.optJSONArray(normalizedProvider);
-            boolean exists = jsonArrayContains(providerItems, normalizedIsrc);
-            if (!exists) {
-                log.write("sync-data opendb: not listed, skip direct sync-data request"
-                        + " / provider=" + normalizedProvider
-                        + " / isrc=" + normalizedIsrc);
-            }
-            return exists;
-        } catch (Exception error) {
-            markOpenDbUnavailable();
-            log.write("sync-data opendb error: " + error.getMessage());
-            return false;
-        }
-    }
-
-    private boolean isOpenDbUnavailable(LogSink log) {
-        try {
-            return loadOpenDbProviderMap(log) == null;
-        } catch (Exception error) {
-            markOpenDbUnavailable();
-            log.write("sync-data opendb error: " + error.getMessage());
-            return true;
-        }
-    }
-
-    private JSONObject loadOpenDbProviderMap(LogSink log) throws Exception {
-        long now = System.currentTimeMillis();
-        if (openDbPrefs == null) {
-            return null;
-        }
-
-        long unavailableUntil = openDbPrefs.getLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, 0L);
-        if (unavailableUntil > now) {
-            return null;
-        }
-
-        String cached = openDbPrefs.getString(KEY_OPENDB_PROVIDER_MAP, "");
-        long fetchedAt = openDbPrefs.getLong(KEY_OPENDB_FETCHED_AT_MS, 0L);
-        if (cached != null && !cached.isEmpty() && fetchedAt > 0L
-                && now >= fetchedAt && now - fetchedAt < OPENDB_FRESH_MS) {
-            return new JSONObject(cached);
-        }
-
-        try {
-            log.write("sync-data opendb manifest request");
-            JSONObject manifest = new JSONObject(get(OPENDB_MANIFEST_URL));
-            String signature = getOpenDbManifestSignature(manifest);
-            String storedSignature = openDbPrefs.getString(KEY_OPENDB_SIGNATURE, "");
-            if (cached != null && !cached.isEmpty() && signature.equals(storedSignature)) {
-                JSONObject providerMap = new JSONObject(cached);
-                openDbPrefs.edit()
-                        .putLong(KEY_OPENDB_FETCHED_AT_MS, now)
-                        .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, 0L)
-                        .apply();
-                log.write("sync-data opendb manifest unchanged: cached provider map reused");
-                return providerMap;
-            }
-
-            JSONObject refreshed = refreshOpenDbProviderMap(manifest, log);
-            JSONObject base = manifest.optJSONObject("base");
-            openDbPrefs.edit()
-                    .putString(KEY_OPENDB_PROVIDER_MAP, refreshed.toString())
-                    .putLong(KEY_OPENDB_FETCHED_AT_MS, now)
-                    .putString(KEY_OPENDB_SIGNATURE, signature)
-                    .putString(KEY_OPENDB_BASE_DATE, base == null ? "" : base.optString("date", ""))
-                    .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, 0L)
-                    .apply();
-            return refreshed;
-        } catch (Exception error) {
-            openDbPrefs.edit()
-                    .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, now + OPENDB_UNAVAILABLE_RETRY_MS)
-                    .apply();
-            throw error;
-        }
-    }
-
-    private String getOpenDbManifestSignature(JSONObject manifest) throws Exception {
-        JSONObject signature = new JSONObject();
-        signature.put("schema", manifest == null ? 0 : manifest.optInt("schema", 0));
-
-        JSONObject base = manifest == null ? null : manifest.optJSONObject("base");
-        signature.put("base", base == null ? "" : firstNonEmpty(
-                base.optString("sha256", ""),
-                base.optString("url", "")
-        ));
-
-        JSONArray deltaSignatures = new JSONArray();
-        JSONArray deltas = manifest == null ? null : manifest.optJSONArray("deltas");
-        if (deltas != null) {
-            for (int index = 0; index < deltas.length(); index++) {
-                JSONObject delta = deltas.optJSONObject(index);
-                deltaSignatures.put(delta == null ? "" : firstNonEmpty(
-                        delta.optString("sha256", ""),
-                        delta.optString("url", ""),
-                        delta.optString("date", "")
-                ));
-            }
-        }
-        signature.put("deltas", deltaSignatures);
-
-        JSONObject current = manifest == null ? null : manifest.optJSONObject("current");
-        signature.put("current", current == null ? "" : firstNonEmpty(
-                current.optString("sha256", ""),
-                current.optString("updatedAt", ""),
-                current.optString("url", "")
-        ));
-        return signature.toString();
-    }
-
-    private JSONObject refreshOpenDbProviderMap(JSONObject manifest, LogSink log) throws Exception {
-        JSONObject providerMap = new JSONObject();
-
-        JSONObject base = manifest.optJSONObject("base");
-        if (base != null) {
-            mergeOpenDbProviderFile(providerMap, base.optString("url", ""), false);
-        }
-
-        JSONArray deltas = manifest.optJSONArray("deltas");
-        if (deltas != null) {
-            for (int index = 0; index < deltas.length(); index++) {
-                JSONObject delta = deltas.optJSONObject(index);
-                if (delta != null) {
-                    mergeOpenDbProviderFile(providerMap, delta.optString("url", ""), true);
-                }
-            }
-        }
-
-        JSONObject current = manifest.optJSONObject("current");
-        if (current != null) {
-            mergeOpenDbProviderFile(providerMap, current.optString("url", ""), true);
-        }
-
-        JSONArray lrclib = providerMap.optJSONArray(LRCLIB_PROVIDER_ID);
-        log.write("sync-data opendb refreshed: lrclib="
-                + (lrclib == null ? 0 : lrclib.length()));
-        return providerMap;
-    }
-
-    private void mergeOpenDbProviderFile(JSONObject providerMap, String relativeUrl, boolean delta) throws Exception {
-        String url = resolveOpenDbUrl(relativeUrl);
-        if (url.isEmpty()) {
-            return;
-        }
-        JSONObject file = new JSONObject(get(url));
-        if (delta) {
-            mergeOpenDbProviderObject(providerMap, file.optJSONObject("add"), true);
-            mergeOpenDbProviderObject(providerMap, file.optJSONObject("remove"), false);
-            return;
-        }
-        mergeOpenDbProviderObject(providerMap, file.optJSONObject("items"), true);
-    }
-
-    private void mergeOpenDbProviderObject(JSONObject providerMap, JSONObject source, boolean add) throws Exception {
-        if (source == null) {
-            return;
-        }
-
-        Iterator<String> keys = source.keys();
-        while (keys.hasNext()) {
-            String provider = keys.next();
-            JSONArray entries = source.optJSONArray(provider);
-            if (entries == null) {
-                continue;
-            }
-
-            JSONArray target = providerMap.optJSONArray(provider);
-            if (target == null) {
-                target = new JSONArray();
-                providerMap.put(provider, target);
-            }
-
-            Set<String> values = new ArraySet<>(
-                    add ? target.length() + entries.length() : entries.length()
-            );
-            if (add) {
-                for (int index = 0; index < target.length(); index++) {
-                    values.add(target.optString(index, ""));
-                }
-            }
-            for (int index = 0; index < entries.length(); index++) {
-                String rawIsrc = entries.optString(index, "");
-                String normalizedIsrc = isCanonicalOpenDbIsrc(rawIsrc)
-                        ? rawIsrc
-                        : TrackSnapshot.normalizeIsrc(rawIsrc);
-                if (normalizedIsrc.isEmpty()) {
-                    continue;
-                }
-                if (add) {
-                    if (values.add(normalizedIsrc)) {
-                        target.put(normalizedIsrc);
-                    }
-                } else {
-                    values.add(normalizedIsrc);
-                }
-            }
-            if (!add && !values.isEmpty()) {
-                for (int index = target.length() - 1; index >= 0; index--) {
-                    if (values.contains(target.optString(index, ""))) {
-                        target.remove(index);
-                    }
-                }
-            }
-        }
-    }
-
-    private String resolveOpenDbUrl(String relativeUrl) {
-        String value = relativeUrl == null ? "" : relativeUrl.trim();
-        if (value.isEmpty()) {
-            return "";
-        }
-        if (value.startsWith("http://") || value.startsWith("https://")) {
-            return value;
-        }
-        if (value.startsWith("/")) {
-            return OPENDB_ORIGIN + value;
-        }
-        return OPENDB_ROOT + "/" + value;
-    }
-
-    private void markOpenDbUnavailable() {
-        if (openDbPrefs != null) {
-            openDbPrefs.edit()
-                    .putLong(KEY_OPENDB_UNAVAILABLE_UNTIL_MS, System.currentTimeMillis() + OPENDB_UNAVAILABLE_RETRY_MS)
-                    .apply();
-        }
-    }
-
-    private static boolean jsonArrayContains(JSONArray array, String value) {
-        if (array == null || value == null || value.trim().isEmpty()) {
-            return false;
-        }
-        for (int index = 0; index < array.length(); index++) {
-            if (value.equals(array.optString(index, ""))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isCanonicalOpenDbIsrc(String value) {
-        if (value == null || value.length() != 12) {
-            return false;
-        }
-        for (int index = 0; index < 2; index++) {
-            char character = value.charAt(index);
-            if (character < 'A' || character > 'Z') {
-                return false;
-            }
-        }
-        for (int index = 2; index < 5; index++) {
-            char character = value.charAt(index);
-            if ((character < 'A' || character > 'Z') && (character < '0' || character > '9')) {
-                return false;
-            }
-        }
-        for (int index = 5; index < 12; index++) {
-            char character = value.charAt(index);
-            if (character < '0' || character > '9') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private SyncDataResult parseSyncDataResponse(String response, String expectedProvider, LogSink log, boolean fromCache) throws Exception {
-        String prefix = fromCache ? "sync-data cached response" : "sync-data response";
-        JSONObject root = new JSONObject(response);
-        JSONObject data = root.optJSONObject("data");
-        if (data == null) {
-            log.write(prefix + ": no data");
-            return null;
-        }
-        String responseProvider = data.optString("provider", expectedProvider).trim().toLowerCase(Locale.ROOT);
-        if (!expectedProvider.equals(responseProvider)) {
-            log.write(prefix + ": provider mismatch / expected=" + expectedProvider + " / actual=" + responseProvider);
-            return null;
-        }
-        JSONObject syncData = data.optJSONObject("syncData");
-        if (syncData != null) {
-            SyncDataResult result = new SyncDataResult(
-                    syncBodyWithDurationFallback(syncData, data),
-                    responseProvider,
-                    parseSyncContributors(data, syncData),
-                    data.optString("syncType", "unknown"),
-                    data.optInt("syncPoints", 0)
-            );
-            log.write(prefix + ": provider=" + result.provider
-                    + " / lines=" + result.lineCharCounts().size()
-                    + " / lrclibId=" + result.lrclibId()
-                    + " / contributors=" + result.contributors.size()
-                    + syncDurationSuffix(result.syncBody));
-            return result;
-        }
-        if (data.optJSONArray("lines") != null) {
-            SyncDataResult result = new SyncDataResult(
-                    syncBodyWithDurationFallback(data, data),
-                    responseProvider,
-                    parseSyncContributors(data, data),
-                    data.optString("syncType", "unknown"),
-                    data.optInt("syncPoints", 0)
-            );
-            log.write(prefix + ": legacy body / provider=" + result.provider
-                    + " / lines=" + result.lineCharCounts().size()
-                    + " / lrclibId=" + result.lrclibId()
-                    + " / contributors=" + result.contributors.size()
-                    + syncDurationSuffix(result.syncBody));
-            return result;
-        }
-        log.write(prefix + ": data without lines");
-        return null;
-    }
-
-    private String syncDataCacheKey(String isrc, String providerId) {
-        String normalized = TrackSnapshot.normalizeIsrc(isrc);
-        String provider = providerId == null ? "" : providerId.trim().toLowerCase(Locale.ROOT);
-        return normalized.isEmpty() || provider.isEmpty()
-                ? ""
-                : SYNC_DATA_CACHE_SCHEMA + "|isrc:" + normalized + "|provider:" + provider;
-    }
-
-    private JSONObject syncBodyWithDurationFallback(JSONObject syncBody, JSONObject wrapper) {
-        if (syncBody == null) {
-            return null;
-        }
-        long durationMs = normalizeSyncDataDurationMs(
-                syncBody.opt("trackDurationMs"),
-                wrapper == null ? null : wrapper.opt("trackDurationMs"),
-                syncBody.opt("durationMs"),
-                wrapper == null ? null : wrapper.opt("durationMs"),
-                syncBody.opt("duration_ms"),
-                wrapper == null ? null : wrapper.opt("duration_ms")
-        );
-        if (durationMs <= 0L || normalizeSyncDataDurationMs(syncBody.opt("trackDurationMs")) > 0L) {
-            return syncBody;
-        }
-        try {
-            JSONObject copy = new JSONObject(syncBody.toString());
-            copy.put("trackDurationMs", durationMs);
-            return copy;
-        } catch (Exception ignored) {
-            try {
-                syncBody.put("trackDurationMs", durationMs);
-            } catch (Exception ignoredAgain) {
-            }
-            return syncBody;
-        }
-    }
-
-    private String syncDurationSuffix(JSONObject syncBody) {
-        long durationMs = normalizeSyncDataDurationMs(
-                syncBody == null ? null : syncBody.opt("trackDurationMs"),
-                syncBody == null ? null : syncBody.opt("durationMs"),
-                syncBody == null ? null : syncBody.opt("duration_ms")
-        );
-        return durationMs <= 0L ? "" : " / durationMs=" + durationMs;
-    }
-
-    private static long normalizeSyncDataDurationMs(Object... values) {
-        if (values == null) {
-            return 0L;
-        }
-        for (Object value : values) {
-            if (value == null || JSONObject.NULL.equals(value)) {
-                continue;
-            }
-            double numeric;
-            if (value instanceof Number) {
-                numeric = ((Number) value).doubleValue();
-            } else {
-                String text = String.valueOf(value).trim();
-                if (text.isEmpty()) {
-                    continue;
-                }
-                try {
-                    numeric = Double.parseDouble(text);
-                } catch (NumberFormatException ignored) {
-                    continue;
-                }
-            }
-            if (Double.isFinite(numeric) && numeric > 0.0 && numeric <= 86_400_000.0) {
-                return Math.round(numeric);
-            }
-        }
-        return 0L;
     }
 
     private SpotifyTrackMatch fetchSpotifyIsrc(TrackSnapshot track, LogSink log, SpotifyMetadataSink metadataSink) {
@@ -3726,8 +2700,8 @@ final class LyricsRepository {
         return normalized;
     }
 
-    private double scoreCandidate(TrackSnapshot track, LrclibCandidate candidate, SyncDataResult syncData) {
-        return scoreCandidate(track, candidate, syncData, true);
+    private double scoreCandidate(TrackSnapshot track, LrclibCandidate candidate) {
+        return scoreCandidate(track, candidate, true);
     }
 
     /**
@@ -3742,7 +2716,6 @@ final class LyricsRepository {
     private double scoreCandidate(
             TrackSnapshot track,
             LrclibCandidate candidate,
-            SyncDataResult syncData,
             boolean strict
     ) {
         double titleScore = titleScore(track.title, candidate.trackName);
@@ -3765,14 +2738,7 @@ final class LyricsRepository {
                 score -= Math.min(2.5, (diff - DURATION_TOLERANCE_SECONDS) / 15.0);
             }
         }
-        if (syncData != null && candidate.syncLineExactMatch) {
-            score += 2.5;
-        }
-        // Spotify's own sync data names this recording by id or by its exact line shape; that evidence
-        // outranks any similarity measured from strings, including a mismatch in the credited artist.
-        boolean syncDataNamesThisRecording = candidate.syncSourceMatchScore > 0 || candidate.syncLineExactMatch;
-        if (strict && !syncDataNamesThisRecording
-                && isDifferentRecording(track, candidate, titleScore, artistScore, albumScore)) {
+        if (strict && isDifferentRecording(track, candidate, titleScore, artistScore, albumScore)) {
             return REJECTED_CANDIDATE_SCORE;
         }
         return score;
@@ -3803,113 +2769,6 @@ final class LyricsRepository {
                 artistScore,
                 albumScore
         );
-    }
-
-    private void decorateCandidateForSyncData(LrclibCandidate candidate, SyncDataResult syncData) {
-        if (candidate == null) {
-            return;
-        }
-        if (candidate.syncDataDecorationComputed
-                && candidate.decoratedSyncData == syncData) {
-            return;
-        }
-        candidate.syncDataDecorationComputed = true;
-        candidate.decoratedSyncData = syncData;
-        candidate.preferredLyricsSource = "";
-        candidate.syncLineExactMatch = false;
-        candidate.exactSyncedLineMatch = false;
-        candidate.exactPlainLineMatch = false;
-        candidate.syncSourceMatchScore = 0;
-        candidate.syncSourceIdMatch = false;
-        candidate.syncSourceTextMatch = false;
-        candidate.syncSourceLineCountMatch = false;
-        candidate.hasOriginalLyricsScript = false;
-
-        if (syncData == null) {
-            return;
-        }
-
-        List<Integer> syncLineCounts = syncData.lineCharCounts();
-        boolean normalizeParentheticalLines = syncData.shouldNormalizeParentheticalLines();
-        List<Integer> candidateSyncedLineCounts = candidateLineCharCounts(
-                candidate.syncedLyrics, true, normalizeParentheticalLines
-        );
-        candidate.exactSyncedLineMatch = hasExactLineShape(
-                syncLineCounts,
-                candidateSyncedLineCounts
-        );
-        List<Integer> candidatePlainLineCounts = candidateLineCharCounts(
-                candidate.plainLyrics, false, normalizeParentheticalLines
-        );
-        candidate.exactPlainLineMatch = hasExactLineShape(
-                syncLineCounts,
-                candidatePlainLineCounts
-        );
-        candidate.syncLineExactMatch = candidate.exactSyncedLineMatch || candidate.exactPlainLineMatch;
-        candidate.preferredLyricsSource = candidate.exactSyncedLineMatch
-                ? "synced"
-                : (candidate.exactPlainLineMatch ? "plain" : syncData.preferredLyricsSource());
-        candidate.hasOriginalLyricsScript = hasOriginalLyricsScript(candidateComparableText(
-                candidate,
-                candidate.preferredLyricsSource,
-                normalizeParentheticalLines
-        ));
-
-        if (!syncData.hasLrclibSource()) {
-            return;
-        }
-
-        long sourceId = syncData.lrclibId();
-        candidate.syncSourceIdMatch = sourceId > 0L && candidate.id == sourceId;
-
-        List<Integer> sourceLineCounts = syncData.sourceLineCharCounts();
-        boolean sourceSyncedLineMatch = hasExactLineShape(
-                sourceLineCounts,
-                candidateSyncedLineCounts
-        );
-        boolean sourcePlainLineMatch = hasExactLineShape(
-                sourceLineCounts,
-                candidatePlainLineCounts
-        );
-        if (candidate.preferredLyricsSource.isEmpty()) {
-            candidate.preferredLyricsSource = sourceSyncedLineMatch
-                    ? "synced"
-                    : (sourcePlainLineMatch ? "plain" : syncData.preferredLyricsSource());
-        }
-
-        String preferredSource = firstNonEmpty(candidate.preferredLyricsSource, syncData.preferredLyricsSource());
-        String candidateText = candidateComparableText(candidate, preferredSource, normalizeParentheticalLines);
-        String sourceFingerprint = syncData.sourceLyricsFingerprint();
-        candidate.syncSourceTextMatch = !sourceFingerprint.isEmpty()
-                && sourceFingerprint.equals(lyricsFingerprint(candidateText));
-
-        candidate.syncSourceLineCountMatch = hasExactLineShape(
-                sourceLineCounts,
-                lineCharCounts(comparableLyricsLines(candidateText, false, false))
-        );
-
-        if (candidate.syncSourceIdMatch) {
-            candidate.syncSourceMatchScore = 100;
-        } else if (candidate.syncSourceTextMatch) {
-            candidate.syncSourceMatchScore = 90;
-        } else if (candidate.syncSourceLineCountMatch) {
-            candidate.syncSourceMatchScore = 60;
-        }
-    }
-
-    private boolean hasExactLineShape(List<Integer> expectedCounts, List<Integer> actualCounts) {
-        if (expectedCounts == null || actualCounts == null || expectedCounts.isEmpty()) {
-            return false;
-        }
-        if (expectedCounts.size() != actualCounts.size()) {
-            return false;
-        }
-        for (int index = 0; index < expectedCounts.size(); index++) {
-            if (!expectedCounts.get(index).equals(actualCounts.get(index))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private List<Integer> candidateLineCharCounts(
@@ -4260,13 +3119,7 @@ final class LyricsRepository {
                 + " / album=\"" + candidate.albumName + "\""
                 + " / duration=" + fmt(candidate.durationSeconds) + "s"
                 + " / synced=" + (candidate.syncedLyrics != null)
-                + " / plain=" + (candidate.plainLyrics != null)
-                + (candidate.syncSourceMatchScore > 0
-                ? " / sourceMatch[id=" + candidate.syncSourceIdMatch
-                + ",text=" + candidate.syncSourceTextMatch
-                + ",shape=" + candidate.syncSourceLineCountMatch
-                + "]"
-                : "");
+                + " / plain=" + (candidate.plainLyrics != null);
     }
 
     private static String fmt(double value) {
@@ -4341,14 +3194,6 @@ final class LyricsRepository {
             }
         }
         return result;
-    }
-
-    private Map<String, String> syncDataHeaders() {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("Origin", SYNC_DATA_SPOTIFY_ORIGIN);
-        headers.put("Referer", SYNC_DATA_SPOTIFY_REFERER);
-        headers.put("X-ivLyrics-Client", "android");
-        return headers;
     }
 
     private String get(String url) throws IOException {
@@ -4543,238 +3388,6 @@ final class LyricsRepository {
         return value.replaceFirst("(?i)^Bearer\\s+", "").trim();
     }
 
-    private static List<Integer> readIntArray(JSONArray array) {
-        if (array == null) {
-            return Collections.emptyList();
-        }
-        List<Integer> result = new ArrayList<>();
-        for (int index = 0; index < array.length(); index++) {
-            result.add(array.optInt(index, 0));
-        }
-        return result;
-    }
-
-    private static List<LyricsResult.SyncContributor> parseSyncContributors(JSONObject data, JSONObject syncData) {
-        JSONArray combined = new JSONArray();
-        appendContributorEntries(combined, data, "contributors");
-        appendContributorEntries(combined, syncData, "contributors");
-        appendContributorEntries(combined, data, "creators");
-        appendContributorEntries(combined, syncData, "creators");
-        appendContributorEntries(combined, data, "authors");
-        appendContributorEntries(combined, syncData, "authors");
-        appendContributorEntry(combined, data == null ? null : data.optJSONObject("creator"));
-        appendContributorEntry(combined, syncData == null ? null : syncData.optJSONObject("creator"));
-        return parseSyncContributors(combined);
-    }
-
-    static String redactSyncDataContributorIdentitiesForCache(String response) {
-        if (response == null || response.trim().isEmpty()) {
-            return "";
-        }
-        try {
-            JSONObject root = new JSONObject(response);
-            redactContributorIdentityContainers(root);
-            return root.toString();
-        } catch (Exception ignored) {
-            // An unparseable response must not be written to disk verbatim,
-            // because doing so could retain an identity we failed to inspect.
-            return "";
-        }
-    }
-
-    private static void redactContributorIdentityContainers(Object node) throws Exception {
-        if (node instanceof JSONArray) {
-            JSONArray array = (JSONArray) node;
-            for (int index = 0; index < array.length(); index++) {
-                Object item = array.opt(index);
-                if (item instanceof JSONObject || item instanceof JSONArray) {
-                    redactContributorIdentityContainers(item);
-                }
-            }
-            return;
-        }
-        if (!(node instanceof JSONObject)) {
-            return;
-        }
-
-        JSONObject object = (JSONObject) node;
-        List<String> keys = new ArrayList<>();
-        java.util.Iterator<String> iterator = object.keys();
-        while (iterator.hasNext()) {
-            keys.add(iterator.next());
-        }
-
-        for (String key : keys) {
-            Object value = object.opt(key);
-            if ("contributors".equals(key) || "creators".equals(key) || "authors".equals(key)) {
-                if (value instanceof JSONArray) {
-                    JSONArray source = (JSONArray) value;
-                    JSONArray redacted = new JSONArray();
-                    for (int index = 0; index < source.length(); index++) {
-                        redacted.put(redactedContributorForCache(source.opt(index)));
-                    }
-                    object.put(key, redacted);
-                } else if (value != null && value != JSONObject.NULL) {
-                    object.put(key, redactedContributorForCache(value));
-                }
-                continue;
-            }
-            if ("creator".equals(key) && value != null && value != JSONObject.NULL) {
-                object.put(key, redactedContributorForCache(value));
-                continue;
-            }
-            if (value instanceof JSONObject || value instanceof JSONArray) {
-                redactContributorIdentityContainers(value);
-            }
-        }
-    }
-
-    private static JSONObject redactedContributorForCache(Object raw) throws Exception {
-		JSONObject source = raw instanceof JSONObject ? (JSONObject) raw : null;
-		boolean isPrivate = source != null && (
-				source.optBoolean("isPrivate", false)
-						|| source.optBoolean("private", false)
-						|| (source.has("profilePublic")
-						&& !source.optBoolean("profilePublic", true))
-        );
-        return new JSONObject()
-                .put("name", "Anonymous")
-                .put("displayName", "Anonymous")
-                .put("userHash", JSONObject.NULL)
-                .put("avatarUrl", JSONObject.NULL)
-                .put("linked", false)
-                .put("profileAvailable", false)
-                .put("spotifyUserId", JSONObject.NULL)
-                .put("spotifyDisplayName", JSONObject.NULL)
-                .put("spotifyProfileUrl", JSONObject.NULL)
-                .put("profileUrl", JSONObject.NULL)
-                .put("identifier", JSONObject.NULL)
-                .put("anonymous", true)
-                .put("isPrivate", isPrivate)
-				.put("identityRedacted", true)
-				.put("syncType", source == null ? "unknown" : source.optString("syncType", "unknown"))
-				.put("syncPoints", source == null ? 0 : source.optInt("syncPoints", 0));
-    }
-
-    private static void appendContributorEntries(JSONArray target, JSONObject object, String key) {
-        if (target == null || object == null || key == null) {
-            return;
-        }
-        JSONArray array = object.optJSONArray(key);
-        if (array == null) {
-            appendContributorEntry(target, object.optJSONObject(key));
-            return;
-        }
-        for (int index = 0; index < array.length(); index++) {
-            appendContributorEntry(target, array.opt(index));
-        }
-    }
-
-    private static void appendContributorEntry(JSONArray target, Object entry) {
-        if (target == null || entry == null) {
-            return;
-        }
-        target.put(entry);
-    }
-
-    private static List<LyricsResult.SyncContributor> parseSyncContributors(JSONArray array) {
-        if (array == null || array.length() == 0) {
-            return Collections.emptyList();
-        }
-        List<LyricsResult.SyncContributor> result = new ArrayList<>();
-        List<String> seen = new ArrayList<>();
-        boolean anonymousAdded = false;
-        for (int index = 0; index < array.length(); index++) {
-            Object raw = array.opt(index);
-            String name;
-            String userHash = "";
-            boolean profileAvailable = false;
-            boolean anonymous = false;
-            boolean isPrivate = false;
-			String syncType = "unknown";
-			int syncPoints = 0;
-            LyricsResult.SyncContributor.CreatorDecoration decoration = null;
-            boolean explicitAnonymousIdentity = false;
-            if (raw instanceof String) {
-                name = ((String) raw).trim();
-            } else if (raw instanceof JSONObject) {
-                JSONObject object = (JSONObject) raw;
-                isPrivate = object.optBoolean("isPrivate", false)
-                        || object.optBoolean("private", false)
-                        || (object.has("profilePublic") && !object.optBoolean("profilePublic", true));
-                anonymous = object.optBoolean("anonymous", false) || isPrivate;
-                explicitAnonymousIdentity = anonymous || isPrivate;
-                name = firstNonEmpty(
-                        firstNonEmpty(
-                                firstNonEmpty(object.optString("name", ""), object.optString("nickname", "")),
-                                object.optString("displayName", "")
-                        ),
-                        firstNonEmpty(object.optString("username", ""), object.optString("spotifyDisplayName", ""))
-                );
-                userHash = firstNonEmpty(
-                        firstNonEmpty(object.optString("userHash", ""), object.optString("hash", "")),
-                        object.optString("id", "")
-                );
-                userHash = userHash == null ? "" : userHash.trim();
-                profileAvailable = object.has("profileAvailable")
-                        ? object.optBoolean("profileAvailable", false)
-                        : !userHash.isEmpty();
-				syncType = object.optString("syncType", "unknown");
-				syncPoints = Math.max(0, object.optInt("syncPoints", 0));
-                if (object.has("linked") && !object.optBoolean("linked", false)) {
-                    profileAvailable = false;
-                }
-                JSONObject decorationObject = object.optJSONObject("decoration");
-                if (decorationObject != null) {
-                    decoration = new LyricsResult.SyncContributor.CreatorDecoration(
-                            decorationObject.optString("mode", ""),
-                            decorationObject.optString("solidColor", ""),
-                            decorationObject.optString("gradientStartColor", ""),
-                            decorationObject.optString("gradientEndColor", ""),
-                            decorationObject.optInt("gradientAngle", 90)
-                    );
-                }
-            } else {
-                continue;
-            }
-            if (anonymous || isPrivate) {
-                name = "Anonymous";
-                userHash = "";
-                profileAvailable = false;
-            }
-            if (name == null || name.trim().isEmpty()) {
-                name = "Anonymous";
-            }
-            String key = userHash.isEmpty() ? "name:" + name.trim().toLowerCase(Locale.ROOT) : userHash;
-            boolean anonymousIdentity = anonymous
-                    || isPrivate
-                    || ("anonymous".equalsIgnoreCase(name.trim()) && userHash.isEmpty());
-            boolean legacyAnonymousIdentity = anonymousIdentity && !explicitAnonymousIdentity;
-            if (legacyAnonymousIdentity) {
-                if (anonymousAdded) {
-                    continue;
-                }
-                anonymousAdded = true;
-            } else if (!explicitAnonymousIdentity && seen.contains(key)) {
-                continue;
-            }
-            if (!explicitAnonymousIdentity) {
-                seen.add(key);
-            }
-            result.add(new LyricsResult.SyncContributor(
-                    name,
-                    userHash,
-                    profileAvailable,
-                    anonymousIdentity,
-                    isPrivate,
-					decoration,
-					syncType,
-					syncPoints
-            ));
-        }
-        return result.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(result);
-    }
-
     private static String normalizeComparable(String value) {
         if (value == null) return "";
         String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC)
@@ -4887,20 +3500,9 @@ final class LyricsRepository {
         final String isrc;
         double score;
         String preferredLyricsSource = "";
-        boolean syncLineExactMatch;
-        boolean exactSyncedLineMatch;
-        boolean exactPlainLineMatch;
-        int syncSourceMatchScore;
-        boolean syncSourceIdMatch;
-        boolean syncSourceTextMatch;
-        boolean syncSourceLineCountMatch;
-        boolean hasOriginalLyricsScript;
         double albumMatchScore;
-        boolean syncDataDecorationComputed;
-        boolean loadedFromSyncSource;
         /** The artist and the length both disagree: a namesake, not this recording. */
         boolean rejectedAsDifferentRecording;
-        SyncDataResult decoratedSyncData;
 
         LrclibCandidate(
                 long id,
@@ -4960,122 +3562,6 @@ final class LyricsRepository {
             Object raw = object.opt(key);
             String value = raw instanceof String ? (String) raw : "";
             return value.trim().isEmpty() ? null : value;
-        }
-    }
-
-    private static final class SyncDataResult {
-        final JSONObject syncBody;
-        final String provider;
-        final List<LyricsResult.SyncContributor> contributors;
-        final String syncType;
-        final int syncPoints;
-
-        SyncDataResult(JSONObject syncBody, String provider) {
-            this(syncBody, provider, Collections.emptyList(), "unknown", 0);
-        }
-
-        SyncDataResult(JSONObject syncBody, String provider, List<LyricsResult.SyncContributor> contributors) {
-            this(syncBody, provider, contributors, "unknown", 0);
-        }
-
-        SyncDataResult(
-                JSONObject syncBody,
-                String provider,
-                List<LyricsResult.SyncContributor> contributors,
-                String syncType,
-                int syncPoints
-        ) {
-            this.syncBody = syncBody;
-            this.provider = provider == null ? "" : provider;
-            this.contributors = contributors == null
-                    ? Collections.emptyList()
-                    : Collections.unmodifiableList(new ArrayList<>(contributors));
-            String normalizedType = syncType == null ? "" : syncType.trim().toLowerCase(Locale.ROOT);
-            this.syncType = "line".equals(normalizedType)
-                    || "word".equals(normalizedType)
-                    || "character".equals(normalizedType)
-                    || "mixed".equals(normalizedType)
-                    ? normalizedType
-                    : "unknown";
-            this.syncPoints = Math.max(0, syncPoints);
-        }
-
-        JSONObject source() {
-            return syncBody == null ? null : syncBody.optJSONObject("source");
-        }
-
-        boolean hasLrclibSource() {
-            JSONObject source = source();
-            if (source == null) {
-                return false;
-            }
-            String sourceProvider = source.optString("provider", "").trim().toLowerCase(Locale.ROOT);
-            return sourceProvider.isEmpty() || LRCLIB_PROVIDER_ID.equals(sourceProvider);
-        }
-
-        long lrclibId() {
-            JSONObject source = source();
-            if (source == null) {
-                return 0L;
-            }
-            Object rawId = source.opt("lrclibId");
-            if (rawId == null || rawId == JSONObject.NULL) {
-                rawId = source.opt("id");
-            }
-            if (rawId instanceof Number) {
-                return Math.max(0L, ((Number) rawId).longValue());
-            }
-            if (rawId instanceof String) {
-                try {
-                    return Math.max(0L, Long.parseLong(((String) rawId).trim()));
-                } catch (NumberFormatException ignored) {
-                    return 0L;
-                }
-            }
-            return 0L;
-        }
-
-        String preferredLyricsSource() {
-            JSONObject source = source();
-            if (source == null) {
-                return "";
-            }
-            String value = source.optString("preferredLyricsSource", "").trim();
-            return "plain".equals(value) || "synced".equals(value) ? value : "";
-        }
-
-        String sourceLyricsFingerprint() {
-            JSONObject source = source();
-            return source == null ? "" : source.optString("lyricsFingerprint", "").trim();
-        }
-
-        List<Integer> sourceLineCharCounts() {
-            JSONObject source = source();
-            return source == null
-                    ? Collections.emptyList()
-                    : readIntArray(source.optJSONArray("lineCharCounts"));
-        }
-
-        List<Integer> lineCharCounts() {
-            JSONArray lines = syncBody == null ? null : syncBody.optJSONArray("lines");
-            if (lines == null || lines.length() == 0) {
-                return Collections.emptyList();
-            }
-
-            List<Integer> counts = new ArrayList<>();
-            for (int index = 0; index < lines.length(); index++) {
-                JSONObject line = lines.optJSONObject(index);
-                JSONArray chars = line == null ? null : line.optJSONArray("chars");
-                int declaredLength = line == null ? 0 : syncBody.optInt("version", 1) == 6
-                        ? line.optInt("length", 0) : line.optInt("end", -1) - line.optInt("start", 0) + 1;
-                counts.add(chars != null ? chars.length() : declaredLength > 0 && declaredLength <= 2000 ? declaredLength : 0);
-            }
-            return counts;
-        }
-
-        boolean shouldNormalizeParentheticalLines() {
-            return syncBody != null
-                    && (syncBody.optInt("version", 1) >= 2 || !sourceLineCharCounts().isEmpty());
         }
     }
 

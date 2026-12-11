@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -318,6 +319,21 @@ final class FuriganaRepository {
                 if (request.isForMainFrame()) {
                     failWebView(view, "후리가나 JS 페이지 로드 실패: " + error.getDescription());
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                android.util.Log.w("FuriganaRepository", "Furigana WebView render process gone (didCrash="
+                        + (detail != null && detail.didCrash()) + "); resetting WebView");
+                if (view == webView) {
+                    failWebView(view, "WebView 渲染进程已重置");
+                } else if (view != null) {
+                    try {
+                        view.destroy();
+                    } catch (Exception ignored) {
+                    }
+                }
+                return true;
             }
         });
         webView.loadDataWithBaseURL(BRIDGE_URL, bridgeHtml, "text/html", "UTF-8", null);

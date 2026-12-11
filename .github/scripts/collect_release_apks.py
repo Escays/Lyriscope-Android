@@ -14,7 +14,7 @@ PRODUCTS = (
     ("standalone", "app", "app-release.apk", "dev.lyriscope.app",
      {"android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES",
       "android.permission.SYSTEM_ALERT_WINDOW"}),
-    ("spotify-module", "spotify-module", "spotify-module-release.apk", "dev.lyriscope.spotify", set()),
+    ("spotify-module", "spotify-module", "spotify-module-release.apk", "io.github.escays.lyriscope", set()),
 )
 # Only the module is published. The standalone build stays in the repository and in the
 # CI artifacts, but a download page that offers both made readers pick the app when they

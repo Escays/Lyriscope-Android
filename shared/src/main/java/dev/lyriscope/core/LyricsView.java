@@ -261,6 +261,7 @@ public final class LyricsView extends View {
     private int currentDisplayLineCount;
     private long trackDurationMs;
     private float verticalCenterBias = 0.50f;
+    private boolean cardTopAnchored;
     private long lastFrameMs;
     private float animatedVocalAnchorOffsetPx;
     private float vocalAnchorTransitionStartPx;
@@ -893,6 +894,13 @@ public final class LyricsView extends View {
         postInvalidateOnAnimation();
     }
 
+    /** Anchors the active line's top edge snugly near the top of the card, matching Spotify's card layout. */
+    void setCardTopAnchored(boolean enabled) {
+        if (this.cardTopAnchored == enabled) return;
+        this.cardTopAnchored = enabled;
+        postInvalidateOnAnimation();
+    }
+
     private void init() {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         lyricTypeface = AppFonts.semiBold(getContext());
@@ -1144,9 +1152,17 @@ public final class LyricsView extends View {
         nextFrameLayouts = reusableFrameLayouts;
 
         float centerY = getHeight() * verticalCenterBias;
-        float blockGap = Math.max(sp(BLOCK_GAP_SP), getHeight() * 0.037f);
+        if (cardTopAnchored && !layouts.isEmpty()) {
+            LineLayout focusLayout = layoutAt(layouts, Math.max(0, Math.min(anchorIndex, layouts.size() - 1)));
+            if (focusLayout != null) {
+                centerY = sp(12f) + focusLayout.height * 0.5f;
+            }
+        }
+        float blockGap = cardTopAnchored
+                ? Math.max(sp(14f), getHeight() * 0.022f)
+                : Math.max(sp(BLOCK_GAP_SP), getHeight() * 0.037f);
         updateScrollPixelsPerIndex(layouts, blockGap);
-        float targetVocalAnchorOffset = manualScrollActive
+        float targetVocalAnchorOffset = (manualScrollActive || cardTopAnchored)
                 ? 0f
                 : activeVocalAnchorOffset(layoutAt(layouts, activeIndex));
         updateAnimatedVocalAnchorOffset(targetVocalAnchorOffset);
@@ -4322,6 +4338,14 @@ public final class LyricsView extends View {
     }
 
     private float topFadeAlpha(float baselineCenter, float layoutHeight) {
+        if (cardTopAnchored) {
+            float top = baselineCenter - layoutHeight * 0.5f;
+            if (top >= 0f) {
+                return 1f;
+            }
+            float fadeBand = Math.max(sp(24f), layoutHeight * 0.5f);
+            return clamp(1f + top / fadeBand);
+        }
         float fadeHeight = Math.min(getHeight() * 0.28f, sp(150f));
         if (fadeHeight <= 1f) {
             return 1f;

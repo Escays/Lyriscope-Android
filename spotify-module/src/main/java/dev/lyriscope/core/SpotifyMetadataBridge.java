@@ -41,6 +41,13 @@ public final class SpotifyMetadataBridge {
         return current == null ? null : current.unit;
     }
 
+    static String composeFunction() {
+        dev.lyriscope.spotify.SpotifyMapping current = mapping;
+        return current != null && current.compose != null
+                ? current.compose.function
+                : "kotlin.jvm.functions.Function1";
+    }
+
     public static void onMetadataClient(Object client) {
         SpotifyNativeMetadataClient.attach(client);
         observePlayer();

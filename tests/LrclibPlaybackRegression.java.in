@@ -119,17 +119,6 @@ public final class LrclibPlaybackRegression {
     static Reply lyric(URL url, JSONObject candidate) {
         return new Reply(200, url.getPath().endsWith("/search") ? new JSONArray().put(candidate).toString() : candidate.toString());
     }
-    static Object sync(String text, boolean fingerprint, boolean counts) throws Exception {
-        JSONObject source = new JSONObject().put("provider", "lrclib").put("lrclibId", 42).put("preferredLyricsSource", "plain");
-        if (fingerprint) source.put("lyricsFingerprint", call(repo, "lyricsFingerprint", text));
-        if (counts) source.put("lineCharCounts", new JSONArray(List.of(5, 5)));
-        JSONArray lines = new JSONArray().put(new JSONObject().put("start", 0).put("end", 4).put("chars", new JSONArray(List.of(1, 2, 3, 4, 5))))
-                .put(new JSONObject().put("start", 5).put("end", 9).put("chars", new JSONArray(List.of(6, 7, 8, 9, 10))));
-        JSONObject body = new JSONObject().put("version", 5).put("source", source).put("lines", lines);
-        Class<?> type = Class.forName("dev.lyriscope.core.LyricsRepository$SyncDataResult");
-        Constructor<?> constructor = type.getDeclaredConstructor(JSONObject.class, String.class); constructor.setAccessible(true);
-        return constructor.newInstance(body, "lrclib");
-    }
     static Object englishMetadata() throws Exception {
         Class<?> type = Class.forName("dev.lyriscope.core.LyricsRepository$SpotifyTrackMatch");
         Constructor<?> constructor = type.getDeclaredConstructor(String.class, String.class, String.class, String.class,
@@ -138,8 +127,8 @@ public final class LrclibPlaybackRegression {
         return constructor.newInstance("", "Song", "Artist", "Album", 180000L, "", "", 0, 0,
                 "English Song", "English Artist", "English Album");
     }
-    static Object find(Object sync, Object spotify) throws Exception {
-        return call(repo, "findPlaybackLrclibCandidate", SONG, spotify, sync, log);
+    static Object find(Object spotify) throws Exception {
+        return call(repo, "findPlaybackLrclibCandidate", SONG, spotify, log);
     }
     static final class Connection extends HttpURLConnection {
         final URL url;
@@ -183,121 +172,68 @@ public final class LrclibPlaybackRegression {
         public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
     }
     static void lookupTests() throws Exception {
-        Object pinned = sync(TEXT, true, true);
-        reset(); replies = url -> custom(url) ? lyric(url, candidate(9001, TEXT)) : new Reply(404, "");
-        Object found = find(pinned, null);
-        check((long) value(found, "id") == 42L, "canonical saved ID restored only after validation");
-        check(order().equals(List.of("mirror.invalid:id")), "pinned custom ID before all other requests");
-        LyricsResult result = (LyricsResult) call(repo, "loadLrclibProvider", SONG, "", "", null, pinned, log);
-        check(result.karaoke && result.lines.size() == 2, "production sync applier consumes validated custom lyrics");
-
         for (int queryMiss : List.of(400, 405, 410, 422)) {
             for (String searchStep : List.of("structured", "noalbum")) {
                 reset(); replies = url -> !custom(url) ? new Reply(404, "")
-                        : kind(url).equals(searchStep) ? lyric(url, candidate(9001, TEXT))
+                        : kind(url).equals(searchStep) ? lyric(url, candidate(9001, TEXT).put("syncedLyrics", "[00:01.00]Hello\n[00:06.00]World"))
                         : new Reply(queryMiss, "{\"message\":\"query variant unavailable\"}");
-                found = find(pinned, null);
-                check(found != null && (long) value(found, "id") == 42L
-                                && (boolean) value(found, "syncSourceTextMatch")
-                                && (boolean) value(found, "syncSourceLineCountMatch"),
-                        "query miss preserves canonical pin and saved content validation: " + queryMiss + " -> " + searchStep);
-                List<String> queryOrder = new ArrayList<>(List.of("mirror.invalid:id", "mirror.invalid:get", "mirror.invalid:structured"));
+                Object found = find(null);
+                check(found != null && (long) value(found, "id") == 0L,
+                        "query miss continues private search and strips mirror ID: " + queryMiss + " -> " + searchStep);
+                List<String> queryOrder = new ArrayList<>(List.of("mirror.invalid:get", "mirror.invalid:structured"));
                 if (searchStep.equals("noalbum")) queryOrder.add("mirror.invalid:noalbum");
-                check(order().equals(queryOrder), "unsupported ID/metadata GET continues private search in order: " + queryMiss);
-                result = (LyricsResult) call(repo, "loadLrclibProvider", SONG, "", "", null, pinned, log);
-                check(result != null && result.karaoke && result.lines.size() == 2,
-                        "later private search applies canonical source timing after query miss: " + queryMiss);
+                check(order().equals(queryOrder), "unsupported metadata GET continues private search in order: " + queryMiss);
                 check(requests.stream().allMatch(connection -> custom(connection.url)),
                         "query misses never reach official lyrics before later custom success: " + queryMiss);
             }
         }
 
-        reset(); replies = url -> lyric(url, candidate(9001, TEXT).put("plainLyrics", JSONObject.NULL)
-                .put("syncedLyrics", "[00:01.00]Hello\n[00:06.00]World"));
-        found = find(pinned, null);
-        check(found != null && (long) value(found, "id") == 42L, "same saved text in synced variant retains trusted ID");
-
-        Object merged = sync(TEXT, true, true);
-        ((JSONObject) value(merged, "syncBody")).put("lines", new JSONArray().put(new JSONObject().put("start", 0).put("end", 9)
-                .put("chars", new JSONArray(List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)))));
-        reset(); replies = url -> lyric(url, candidate(9001, TEXT));
-        check(find(merged, null) != null && order().equals(List.of("mirror.invalid:id")), "merged timing rows do not invalidate exact saved source text");
-
-        Object idOnly = sync(TEXT, false, false);
-        ((JSONObject) value(idOnly, "syncBody")).remove("lines");
-        reset(); replies = url -> lyric(url, candidate(42, TEXT));
-        check(find(idOnly, null) != null && order().equals(List.of("mirror.invalid:id")),
-                "legacy source with no fingerprint/counts accepts matching saved canonical ID");
-        reset(); replies = url -> lyric(url, candidate(custom(url) ? 9001 : 42, TEXT));
-        check(find(idOnly, null) != null && requests.stream().filter(c -> custom(c.url)).count() == 6,
-                "legacy source with no content checks rejects an arbitrary private ID");
-
         reset(); replies = url -> custom(url) && kind(url).equals("get") ? lyric(url, candidate(9001, TEXT)) : new Reply(404, "");
-        found = find(null, null);
+        Object found = find(null);
         check((long) value(found, "id") == 0L, "arbitrary private ID cannot become an official source");
         check(order().equals(List.of("mirror.invalid:get", "mirror.invalid:structured", "mirror.invalid:noalbum", "mirror.invalid:titleartist", "mirror.invalid:title")),
                 "plain metadata /get searches for synced lyrics before finishing private stage");
 
         reset(); replies = url -> kind(url).equals("get") ? lyric(url, candidate(9001, TEXT))
                 : kind(url).equals("structured") ? lyric(url, candidate(9002, TEXT).put("syncedLyrics", "[00:01.00]Hello\n[00:06.00]World")) : new Reply(404, "");
-        found = find(null, null);
+        found = find(null);
         check((boolean) call(found, "useSyncedLyrics") && order().equals(List.of("mirror.invalid:get", "mirror.invalid:structured")),
                 "production synced fallback is preserved after plain metadata/get");
 
         for (String step : List.of("structured", "noalbum", "titleartist", "title", "en:get", "en:noalbum", "en:titleartist", "en:title")) {
             reset(); replies = url -> custom(url) && kind(url).equals(step) ? lyric(url, candidate(9001, TEXT)) : new Reply(404, "");
-            check(find(null, englishMetadata()) != null, "private fallback succeeds: " + step);
+            check(find(englishMetadata()) != null, "private fallback succeeds: " + step);
             check(requests.stream().allMatch(c -> custom(c.url)), "no premature official request: " + step);
         }
 
         reset(); replies = url -> new Reply(200, url.getPath().endsWith("/search") ? "[]" : "");
-        check(find(pinned, englishMetadata()) == null, "empty full stages end with no match");
-        List<String> stage = List.of("id", "get", "structured", "noalbum", "titleartist", "title", "en:get", "en:noalbum", "en:titleartist", "en:title");
+        check(find(englishMetadata()) == null, "empty full stages end with no match");
+        List<String> stage = List.of("get", "structured", "noalbum", "titleartist", "title", "en:get", "en:noalbum", "en:titleartist", "en:title");
         List<String> expected = new ArrayList<>();
         for (String host : List.of("mirror.invalid", "lrclib.net")) for (String step : stage) expected.add(host + ":" + step);
         check(order().equals(expected), "complete non-interleaved private then official order: " + order());
 
-        // Same ID and same character counts cannot override a contradictory saved fingerprint.
-        reset(); replies = url -> custom(url) ? lyric(url, candidate(42, "Other\nWords")) : lyric(url, candidate(42, TEXT));
-        check(find(pinned, null) != null, "official pinned fallback found");
-        check(requests.size() == 7 && requests.get(6).url.getHost().equals("lrclib.net"), "all six private attempts rejected before official pinned ID");
-
-        reset(); replies = url -> custom(url) ? lyric(url, candidate(42, "Hello!\nWorld")) : new Reply(404, "");
-        check(find(sync("Hello!\nWorld", true, true), null) == null, "matching fingerprint cannot override contradictory saved line counts");
-
-        reset(); replies = url -> custom(url) ? lyric(url, candidate(42, "Hello!\nWorld")) : new Reply(404, "");
-        check(find(sync(TEXT, false, true), null) == null, "counts-only pinned mismatch rejected");
-
-        reset(); replies = url -> custom(url) ? lyric(url, candidate(9001, "Other\nWords")) : new Reply(404, "");
-        check(find(sync(TEXT, false, true), null) == null, "same counts with different private ID cannot promote canonical identity");
-
-        reset(); replies = url -> lyric(url, candidate(9001, "Other\nWords"));
-        check(find(pinned, null) == null, "neither host may silently select another pinned revision by metadata");
-
-        reset(); replies = url -> custom(url) ? new Reply(404, "") : lyric(url, candidate(42, "Other\nWords"));
-        result = (LyricsResult) call(repo, "loadLrclibProvider", SONG, "", "", null, pinned, log);
-        check(result.karaoke, "official same-ID line-shape fingerprint compatibility preserved");
-
         for (String bad : List.of("<html>error</html>", "null", "{}", "[]", "{\"plainLyrics\":{\"x\":1}}")) {
             reset(); replies = url -> custom(url) ? new Reply(200, bad) : lyric(url, candidate(42, TEXT));
-            check(find(pinned, null) != null, "malformed private response falls back: " + bad);
-            check(requests.stream().filter(c -> custom(c.url)).count() == 6, "malformed/empty response continues private stage");
+            check(find(null) != null, "malformed private response falls back: " + bad);
+            check(requests.stream().filter(c -> custom(c.url)).count() == 5, "malformed/empty response continues private stage");
         }
         reset(); replies = url -> custom(url) ? lyric(url, candidate(1, TEXT).put("trackName", "Unrelated").put("artistName", "Nobody").put("duration", 900))
                 : lyric(url, candidate(42, TEXT));
-        found = find(null, null);
+        found = find(null);
         check((long) value(found, "id") == 42L, "mismatched private metadata rejected with production ranking");
 
         for (int failure : List.of(301, 302, 307, 308, 401, 403, 407, 429, 500, 503, -1)) {
-            reset(); replies = url -> custom(url) ? new Reply(failure, "") : lyric(url, candidate(42, TEXT));
-            check(find(pinned, null) != null, "fatal private failure falls back: " + failure);
-            check(order().equals(List.of("mirror.invalid:id", "lrclib.net:id")), "fatal host failure ends private stage without redirect");
+            reset(); replies = url -> custom(url) ? new Reply(failure, "")
+                    : lyric(url, candidate(42, TEXT).put("syncedLyrics", "[00:01.00]Hello\n[00:06.00]World"));
+            check(find(null) != null, "fatal private failure falls back: " + failure);
+            check(order().equals(List.of("mirror.invalid:get", "lrclib.net:get")), "fatal host failure ends private stage without redirect");
         }
 
         settings.setLrclibPlaybackEndpoint("");
         for (int failure : List.of(429, 500, 503, -1)) {
             reset(); replies = url -> new Reply(failure, "");
-            check(find(null, englishMetadata()) == null, "official outage falls through to other providers");
+            check(find(englishMetadata()) == null, "official outage falls through to other providers");
             check(order().equals(List.of("lrclib.net:get")),
                     "official outage stops all original/Spotify metadata variants: " + failure + " " + order());
             check(requests.get(0).getConnectTimeout() <= 5000 && requests.get(0).getReadTimeout() <= 5000,
@@ -306,7 +242,7 @@ public final class LrclibPlaybackRegression {
         settings.setLrclibPlaybackEndpoint(PRIVATE);
 
         reset(); replies = url -> new Reply(404, "");
-        settings.setTypeFirst(false); settings.setPreferSyncDataProvider(false);
+        settings.setTypeFirst(false);
         for (var provider : LyricsProviderSettings.PROVIDERS) settings.setProviderEnabled(provider.id, List.of("lrclib", "unison").contains(provider.id));
         call(repo, "selectLyricsProvider", SONG, "", "", null, SONG.stableKey(), 0L, null, log);
         // Unison is looked up beside LRCLIB; LRCLIB's own fallback still runs completely, in order.
@@ -370,7 +306,7 @@ public final class LrclibPlaybackRegression {
         check(disk.get("song") == null && call(repo, "getMemoryCachedLyrics", "song") == null, "clearing URL clears actual memory and disk lyric caches");
         check(settings.snapshot().cacheKey().equals(official.cacheKey()), "clearing restores original policy/defaults");
         reset(); replies = url -> lyric(url, candidate(42, TEXT));
-        check(find(null, null) != null && requests.stream().allMatch(c -> c.url.getHost().equals("lrclib.net")), "cleared URL immediately uses official only");
+        check(find(null) != null && requests.stream().allMatch(c -> c.url.getHost().equals("lrclib.net")), "cleared URL immediately uses official only");
         // Invalid input cannot change the saved endpoint.
         settings.setLrclibPlaybackEndpoint(PRIVATE);
         for (String invalid : List.of("https://user:secret@mirror.invalid/api", "https://mirror.invalid/api?token=secret",
@@ -421,7 +357,7 @@ public final class LrclibPlaybackRegression {
         check(requests.isEmpty(), "cancellation cannot open a fallback socket");
         reset(); RequestCancellation duringRequest = new RequestCancellation();
         replies = url -> { duringRequest.cancel(); return new Reply(404, ""); };
-        duringRequest.run(() -> { try { find(null, null); }
+        duringRequest.run(() -> { try { find(null); }
             catch (CancellationException expected) { throw expected; }
             catch (Exception error) { throw new RuntimeException(error); } });
         check(order().equals(List.of("mirror.invalid:get")), "canceled playback never starts another host or query");

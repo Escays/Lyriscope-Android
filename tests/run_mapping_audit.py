@@ -169,14 +169,15 @@ class Checker:
 
     # -- groups ----------------------------------------------------------
     def card(self, args):
-        owner, renderer, composer = args
+        owner, renderer, composer = args[:3]
+        arity = args[3] if len(args) > 3 else 10
         found = self.method(owner, renderer, returns="V", static=True)
         if found is None:
             self.ok("card.renderer", False, renderer + " missing")
             return
         types = found.params
-        self.ok("card.renderer", len(types) == 10 and types[8] == descriptor(composer)
-                and types[9] == "I", "signature drift: " + ",".join(types))
+        self.ok("card.renderer", len(types) == arity and types[arity - 2] == descriptor(composer)
+                and types[arity - 1] == "I", "signature drift: " + ",".join(types))
 
     def compose(self, args, composer):
         function, modifier, owner, renderer, aspect = args
@@ -222,12 +223,12 @@ class Checker:
         self.ok("presence.event", any(m.is_ctor and m.params == expected for m in self.sigs(event)),
                 event)
 
-    def metadata(self, args):
+    def metadata(self, args, compose_function):
         client, request, track, method = args
         self.ok("metadata.client", self.method(client, method,
                                                params=[descriptor(request)]) is not None, client + "." + method)
         self.ok("metadata.request", any(m.is_ctor and m.params == ["Ljava/lang/String;", "Z",
-                                                                  "Lkotlin/jvm/functions/Function1;"]
+                                                                  descriptor(compose_function)]
                                         for m in self.sigs(request)), request)
         self.ok("metadata.track", self.cls(track) is not None)
 
@@ -278,18 +279,32 @@ class Checker:
         self.ok("video.button", self.cls(button) is not None)
 
     def karaoke(self, args):
-        (settings, optional, response, lyrics_shape, support_shape, mapper, repository,
-         pool, state_flow, *services) = args
-        offline = self.field(settings, "a")
-        self.ok("karaoke.settings", offline is not None and offline[0] == "Z")
+        if len(args) >= 16 and isinstance(args[9], int):
+            (settings, settings_field, settings_parser, settings_getter,
+             optional, response, lyrics_shape, support_shape,
+             mapper, _mapper_branch, repository, repo_method,
+             pool, state_flow, state_flow_method, *services) = args
+        else:
+            (settings, optional, response, lyrics_shape, support_shape, mapper, repository,
+             pool, state_flow, *services) = args
+            settings_field, settings_parser, settings_getter = "a", None, None
+            repo_method, state_flow_method = "b", "e"
+        offline = self.field(settings, settings_field)
+        settings_ok = offline is not None and offline[0] == "Z"
+        if settings_parser is not None:
+            settings_ok = settings_ok and self.method(settings, settings_parser, params=["[B"]) is not None
+        if settings_getter is not None:
+            settings_ok = settings_ok and self.method(settings, settings_getter, params=[], returns="Z") is not None
+        self.ok("karaoke.settings", settings_ok)
         self.ok("karaoke.optional", self.method(optional, "c") is not None
                 and self.method(optional, "b") is not None)
         self.ok("karaoke.shapes", self.cls(response) is not None and self.cls(lyrics_shape) is not None
                 and self.cls(support_shape) is not None)
         self.ok("karaoke.repository", self.field(mapper, "c") is not None
-                and self.field(repository, "d") is not None)
+                and self.field(repository, "d") is not None
+                and self.method(repository, repo_method, params=["Ljava/lang/String;", "Ljava/lang/String;"]) is not None)
         self.ok("karaoke.player", self.method(pool, "c") is not None
-                and self.method(state_flow, "e") is not None)
+                and self.method(state_flow, state_flow_method) is not None)
         self.ok("karaoke.services", bool(services) and all(self.cls(s) for s in services))
 
 
@@ -313,7 +328,7 @@ def audit(apk, only=None):
         if unit:
             checker.ok("kotlin.unit", checker.field(unit, "a") is not None)
         if "Metadata" in groups:
-            checker.metadata(groups["Metadata"])
+            checker.metadata(groups["Metadata"], groups["Compose"][0])
         if "Inline" in groups:
             checker.inline(groups["Inline"], groups["Compose"][1])
         if "Order" in groups:

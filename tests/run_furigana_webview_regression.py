@@ -61,11 +61,19 @@ public class WebSettings {
     public void setAllowUniversalAccessFromFileURLs(boolean value) { universalFromFile = value; }
 }
 """,
+    "android/util/Log.java": """
+package android.util;
+public final class Log {
+    public static int w(String tag, String msg) { return 0; }
+    public static int e(String tag, String msg) { return 0; }
+}
+""",
     "android/webkit/WebViewClient.java": """
 package android.webkit;
 public class WebViewClient {
     public void onPageFinished(WebView view, String url) { }
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) { }
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) { return false; }
 }
 """,
     "android/webkit/WebResourceRequest.java": """

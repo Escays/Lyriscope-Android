@@ -159,7 +159,7 @@ public final class SpotifyKaraokeEligibility {
             ClassLoader loader = repository.getClass().getClassLoader();
             // This is the original repository path, including its cache/online decision and the
             // gea0/vja0 service's original android-libs-singalong remote-config query value.
-            Object single = repository.getClass().getMethod("b", String.class, String.class)
+            Object single = repository.getClass().getMethod(karaoke.repositoryMethod, String.class, String.class)
                     .invoke(repository, uri, null);
             Class<?> singleType = Class.forName("io.reactivex.rxjava3.core.Single", false, loader);
             if (!singleType.isInstance(single)) throw new IllegalStateException("Native lyrics result type changed");
@@ -308,7 +308,7 @@ public final class SpotifyKaraokeEligibility {
             repositoryService = finalField(repositoryType, "d");
             try {
                 poolState = Class.forName(karaoke.pool, false, loader).getMethod("c");
-                stateFlow = Class.forName(karaoke.stateFlow, false, loader).getMethod("e");
+                stateFlow = Class.forName(karaoke.stateFlow, false, loader).getMethod(karaoke.stateFlowMethod);
             } catch (ReflectiveOperationException ignored) {
                 // Optional player-source compatibility cannot block support lookup.
             }
@@ -316,7 +316,7 @@ public final class SpotifyKaraokeEligibility {
 
         ProviderDependencies capture(Object provider) throws ReflectiveOperationException {
             Object mapper = providerMapper.get(provider);
-            if (!mapperType.isInstance(mapper) || mapperBranch.getInt(mapper) != 26) return null;
+            if (!mapperType.isInstance(mapper) || mapperBranch.getInt(mapper) != karaoke.mapperBranch) return null;
             Object repository = mapperRepository.get(mapper);
             if (!repositoryType.isInstance(repository)) return null;
             Object service = repositoryService.get(repository);

@@ -17,7 +17,7 @@ Releases 里 **`Lyriscope-Spotify-v<版本>.apk`** 是模块；`Lyriscope-Androi
 | LSPosed | 已 root 且 LSPosed 正常工作，在模块管理器里启用并勾选作用域。模块本身要求 Android 8.0+，再加上加载器与 Spotify 版本的条件。 |
 | LSPatch | Android 9+，需要 LSPatch 管理器和一份 Spotify APK。不需要 root，但要自己打补丁。 |
 
-模块目前认 Spotify **9.2.0.2053**、**9.1.80.2221**、**9.1.42.2058**，其他版本不会挂上歌词界面。9.2.0.2053 映射了卡片、整页、卡片排序和内嵌歌词行（槽位已通，两个可见性门控与原生 Lyrics 开关尚未重锚），**音视频切换、原生 SingAlong 在该版本尚未适配**（对应分组为 `null`，消费者自动跳过）。支持列表与每个版本对应的类名在 [`SpotifyMapping.java`](src/main/java/dev/lyriscope/spotify/SpotifyMapping.java)，加新版本的方法见 [ADAPTING.md](ADAPTING.md)。Spotify 的 APK 不在本项目里，需自行以合法方式获取。版本对上也**不代表**在所有机型、系统、加载器上都能正常工作。
+模块目前认 Spotify **9.2.8.2987**、**9.2.0.2053**、**9.1.80.2221**、**9.1.42.2058**，其他版本不会挂上歌词界面。**9.2.8.2987** 已完整适配卡片、整页、卡片排序、内嵌歌词行（支持设置开关控制显隐）、原生 TrackV4 ISRC 提取及原生 SingAlong 跟唱与人声调节；9.2.0.2053 映射了卡片、整页、卡片排序和内嵌歌词行，**音视频切换在 9.2.x 上及原生 SingAlong/ISRC 在 9.2.0 上尚未适配**（对应分组为 `null`，消费者自动跳过）。支持列表与每个版本对应的类名在 [`SpotifyMapping.java`](src/main/java/dev/lyriscope/spotify/SpotifyMapping.java)，加新版本的方法见 [ADAPTING.md](ADAPTING.md)。Spotify 的 APK 不在本项目里，需自行以合法方式获取。版本对上也**不代表**在所有机型、系统、加载器上都能正常工作。
 
 实机基线是 root + LSPosed。[官方 LSPatch](https://github.com/LSPosed/LSPatch) 已归档，属于遗留方案，不要假设它能配合最新的 Android 或 Spotify。
 
@@ -54,12 +54,12 @@ Releases 里 **`Lyriscope-Spotify-v<版本>.apk`** 是模块；`Lyriscope-Androi
 - 模块的设置、缓存、模型都存在 Spotify 那边，不会和独立应用自动共享。
 - 自己的 LRC/TXT 文件在「设置 → 当前播放歌曲设置 → 歌词来源 → 导入歌词文件」里加到当前歌曲，优先级高于在线歌词，同一菜单里可以删除。
 
-### 9.1.80.2221 上额外可用的
+### 9.2.8.2987 / 9.1.80.2221 上额外可用的
 
-- 标题上方那一行歌词也用 Lyriscope 的。用 Spotify 的 **Lyrics · On/Off** 控制显隐，点歌词开整页。
-- 支持的歌在整页歌词右下角会出现 Spotify 原生 SingAlong 的麦克风按钮，**OFF → LOW → HIGH → OFF** 循环，触屏出现、静置三秒隐藏。需要 Spotify 支持该曲，并且受在线播放、本地播放、音质条件限制（LOW 音质不可用）。它不能解锁功能开关或让不支持的歌变得可用。
+- 标题上方那一行歌词也用 Lyriscope 的。9.1.80.2221 用 Spotify 的 **Lyrics · On/Off** 控制显隐；9.2.8.2987 可在模块「设置 → 歌词屏幕 → 歌词页面布局 → 专辑图下方显示歌词」即时开关，点歌词开整页。
+- 支持的歌在整页歌词底部操作栏会出现原生 SingAlong「跟唱」按钮：点击开启沉浸式变暗并丝滑延展分裂出原版小喇叭按钮，可在人声小声/大声间切换，再次点击「跟唱」即可关闭。需要 Spotify 支持该曲，并且受在线播放、本地播放、音质条件限制（LOW 音质不可用）。它不能解锁功能开关或让不支持的歌变得可用。
 
-这两条**不**适用于 9.1.42.2058，也不适用于独立应用。9.2.0.2053 的内嵌行尚未重锚可见性门控，这两条同样暂不可用。
+这两条**不**适用于 9.1.42.2058，也不适用于独立应用；9.2.0.2053 暂未适配原生 SingAlong。
 
 ## 更新与排错
 
@@ -70,7 +70,7 @@ Releases 里 **`Lyriscope-Spotify-v<版本>.apk`** 是模块；`Lyriscope-Androi
 | 装了什么都没变 | 装的是不是模块包（不是独立应用）；Spotify 版本是否精确匹配；LSPosed 是否启用且勾了作用域／补丁里是否真的包含了模块。 |
 | 装不上或更新被拒 | 新旧文件的签名是否一致。模块自身的签名与打完补丁的 Spotify 签名是两回事；本地 debug 构建和发布包用的密钥也可能不同。 |
 | 没歌词或歌词不对 | 网络、所选歌词来源、手动找歌词；再清一次当前歌曲缓存。 |
-| 没有麦克风按钮 | 版本是否为 9.1.80.2221；Spotify 是否支持该曲、当前播放条件是否满足。检查中或不支持的曲目会隐藏。 |
+| 没有跟唱按钮 | 版本是否为 9.2.8.2987 或 9.1.80.2221；Spotify 是否支持该曲、当前播放条件是否满足。检查中或不支持的曲目会隐藏。 |
 | Local AI 失败 | 进程是否 64 位、模型是否下载完、内存是否够。只选了本地翻译时，不会自动回退到在线。 |
 | Spotify 打不开 | 先关掉模块/加载器的作用再试，并看加载器日志。 |
 
@@ -93,7 +93,7 @@ The **Lyriscope for Spotify** module replaces Spotify's lyrics card and full lyr
 
 Download **`Lyriscope-Spotify-v<version>.apk`** from the [latest release](https://github.com/Escays/Lyriscope-Android/releases/latest); `Lyriscope-Android-v<version>-release.apk` is the separate app. The module contains neither Spotify nor a prepatched Spotify.
 
-Spotify **9.2.0.2053**, **9.1.80.2221** and **9.1.42.2058** are recognised. 9.2.0.2053 maps the card, the full page, card ordering and the Now Playing inline slot (the two visibility gates and the native Lyrics toggle are not re-anchored yet): the audio/video switch and native SingAlong are not re-anchored on that build (their groups are `null`, so consumers skip them). Obtain a supported Spotify APK lawfully yourself. The baseline is rooted LSPosed; [LSPatch](https://github.com/LSPosed/LSPatch) is archived and legacy.
+Spotify **9.2.8.2987**, **9.2.0.2053**, **9.1.80.2221** and **9.1.42.2058** are recognised. **9.2.8.2987** maps the card, full page, card ordering, Now Playing inline slot (with a live toggle in Settings), native TrackV4 ISRC extraction, and native SingAlong vocal control. 9.2.0.2053 maps the card, full page, card ordering, and inline slot only (native SingAlong and ISRC are not re-anchored on 9.2.0, and audio/video switch is skipped on 9.2.x). Obtain a supported Spotify APK lawfully yourself. The baseline is rooted LSPosed; [LSPatch](https://github.com/LSPosed/LSPatch) is archived and legacy.
 
 - **LSPosed:** force-stop Spotify, install the module APK, enable **Lyriscope for Spotify** with scope **`com.spotify.music`**, restart as the loader asks. Spotify is not repatched.
 - **LSPatch:** patch the **Spotify APK** as target, add the module APK in the "include module" step, install the resulting Spotify APK. A patched host may need the old install removed first, which also erases its settings, downloads and the module's stored state.

@@ -63,13 +63,20 @@ public final class SpotifyMapping {
         public final String owner;
         /** Name of that static renderer. */
         public final String renderer;
-        /** Composer type the renderer receives as its ninth argument. */
+        /** Composer type the renderer receives as its penultimate argument. */
         public final String composer;
+        /** Parameter count of the static renderer: (..., Composer, int). */
+        public final int arity;
 
         Card(String owner, String renderer, String composer) {
+            this(owner, renderer, composer, 10);
+        }
+
+        Card(String owner, String renderer, String composer, int arity) {
             this.owner = owner;
             this.renderer = renderer;
             this.composer = composer;
+            this.arity = arity;
         }
     }
 
@@ -240,28 +247,54 @@ public final class SpotifyMapping {
     /** Native SingAlong support lookup and the playlist route that decides low-quality playback. */
     public static final class Karaoke {
         public final String settings;
+        /** Boolean field holding the offline state on {@link #settings}. */
+        public final String settingsField;
+        /** Optional static byte[] parser on {@link #settings} when settings are a protobuf message. */
+        public final String settingsParser;
+        /** Optional no-arg getter on {@link #settings} observed alongside {@link #settingsParser}. */
+        public final String settingsGetter;
         public final String optional;
         public final String response;
         public final String lyricsShape;
         public final String supportShape;
         public final String mapper;
+        /** Branch ordinal on {@link #mapper} guarding the lyrics repository holder. */
+        public final int mapperBranch;
         public final String repository;
+        /** Method on {@link #repository} taking {@code (String, String)} and returning a Single. */
+        public final String repositoryMethod;
         public final String pool;
         public final String stateFlow;
+        /** Method on {@link #stateFlow} returning the native PlayerState Flowable. */
+        public final String stateFlowMethod;
         /** Concrete metadata services accepted as a support repository. */
         public final List<String> services;
 
         Karaoke(String settings, String optional, String response, String lyricsShape, String supportShape,
                 String mapper, String repository, String pool, String stateFlow, String... services) {
+            this(settings, "a", null, null, optional, response, lyricsShape, supportShape,
+                    mapper, 26, repository, "b", pool, stateFlow, "e", services);
+        }
+
+        Karaoke(String settings, String settingsField, String settingsParser, String settingsGetter,
+                String optional, String response, String lyricsShape, String supportShape,
+                String mapper, int mapperBranch, String repository, String repositoryMethod,
+                String pool, String stateFlow, String stateFlowMethod, String... services) {
             this.settings = settings;
+            this.settingsField = settingsField;
+            this.settingsParser = settingsParser;
+            this.settingsGetter = settingsGetter;
             this.optional = optional;
             this.response = response;
             this.lyricsShape = lyricsShape;
             this.supportShape = supportShape;
             this.mapper = mapper;
+            this.mapperBranch = mapperBranch;
             this.repository = repository;
+            this.repositoryMethod = repositoryMethod;
             this.pool = pool;
             this.stateFlow = stateFlow;
+            this.stateFlowMethod = stateFlowMethod;
             this.services = Collections.unmodifiableList(Arrays.asList(services));
         }
     }
@@ -320,8 +353,36 @@ public final class SpotifyMapping {
             null,
             null);
 
+    /**
+     * 9.2.8 expanded the static card renderer ({@code p.ssv1.h}) from 10 to 11 parameters by
+     * adding a fifth slot parameter before the Modifier, moving the Compose composer to index 9,
+     * and shifted the empty lyrics seed to {@code p.eti0.k}. The card path, availability provider,
+     * scroll-section presence, card order filter, inline lyric slot ({@code p.koe1.a} is the cached
+     * {@code fillMaxWidth(1f)} element without a fixed height so inline translations are not
+     * clipped), TrackV4 ISRC metadata ({@code p.wd30}/{@code p.ch}/{@code p.q0m1}), and native
+     * SingAlong karaoke eligibility/playback gates are mapped. Inline visibility gates, native
+     * toggle and video switch remain null and are skipped by consumers.
+     */
+    private static final SpotifyMapping V9_2_8 = new SpotifyMapping(
+            "9.2.8.2987",
+            "p.dkn1",
+            new Card("p.ssv1", "h", "p.acl", 11),
+            new Compose("p.ci60", "p.yfq0", "p.vv5", "a", "p.ui7"),
+            new Availability("p.h3j0", "d", null, "p.eti0", "k", "p.rsi0", "p.l1t0"),
+            new Presence("p.d2t0", "p.l1t0", "p.nl20", 5, "p.hsl1"),
+            new Metadata("p.wd30", "p.ch", "p.q0m1", "b"),
+            new Inline("p.hrg0", null, null, null, "p.z0j0", "p.acl", null, null,
+                    "b1", null, "p.koe1", null, null),
+            new Order("p.j2t0", "p.dah1", "p.d2t0", "p.l1t0", "c"),
+            null,
+            new Karaoke("com.spotify.settings.esperanto.proto.SettingsOuterClass$SettingsState",
+                    "offlineMode_", "J", "B",
+                    "p.wyu0", "p.dei", "p.psi0", "p.osi0",
+                    "p.t6d", 18, "p.u3j0", "c", "p.g7t0", "p.qeh1", "d",
+                    "p.b4j0", "p.iaj0"));
+
     private static final List<SpotifyMapping> BUILDS = Collections.unmodifiableList(
-            Arrays.asList(V9_2_0, V9_1_80, V9_1_42));
+            Arrays.asList(V9_2_8, V9_2_0, V9_1_80, V9_1_42));
 
     /** The mapped build for an exact {@code versionName}, or null when this release is unmapped. */
     public static SpotifyMapping of(String version) {

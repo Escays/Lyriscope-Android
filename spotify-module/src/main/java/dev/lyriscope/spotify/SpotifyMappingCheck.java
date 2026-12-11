@@ -35,7 +35,7 @@ final class SpotifyMappingCheck {
         check.availability(mapping.availability);
         check.presence(mapping.presence);
         check.unit(mapping.unit);
-        if (mapping.metadata != null) check.metadata(mapping.metadata);
+        if (mapping.metadata != null) check.metadata(mapping.metadata, mapping.compose.function);
         if (mapping.inline != null) check.inline(mapping.inline, mapping.compose);
         if (mapping.order != null) check.order(mapping.order);
         if (mapping.video != null) check.video(mapping.video);
@@ -59,11 +59,12 @@ final class SpotifyMappingCheck {
         at("card.owner", () -> {
             Class<?> owner = type(card.owner);
             Class<?> composer = type(card.composer);
+            int composerIndex = card.arity - 2;
             for (Method method : owner.getDeclaredMethods()) {
                 Class<?>[] types = method.getParameterTypes();
                 if (method.getName().equals(card.renderer) && Modifier.isStatic(method.getModifiers())
-                        && method.getReturnType() == void.class && types.length == 10
-                        && types[8] == composer && types[9] == int.class) return;
+                        && method.getReturnType() == void.class && types.length == card.arity
+                        && types[composerIndex] == composer && types[composerIndex + 1] == int.class) return;
             }
             throw new NoSuchMethodException("card renderer");
         });
@@ -127,10 +128,10 @@ final class SpotifyMappingCheck {
         at("kotlin.unit", () -> type(unit).getField("a").get(null));
     }
 
-    private void metadata(SpotifyMapping.Metadata metadata) {
+    private void metadata(SpotifyMapping.Metadata metadata, String composeFunction) {
         at("metadata.client", () -> type(metadata.client).getMethod(metadata.requestMethod, type(metadata.request)));
         at("metadata.request", () -> type(metadata.request)
-                .getConstructor(String.class, boolean.class, type("kotlin.jvm.functions.Function1")));
+                .getConstructor(String.class, boolean.class, type(composeFunction)));
         at("metadata.track", () -> type(metadata.track));
     }
 
@@ -189,8 +190,16 @@ final class SpotifyMappingCheck {
 
     private void karaoke(SpotifyMapping.Karaoke karaoke) {
         at("karaoke.settings", () -> {
-            Field offline = type(karaoke.settings).getDeclaredField("a");
+            Class<?> settings = type(karaoke.settings);
+            Field offline = settings.getDeclaredField(karaoke.settingsField);
             if (offline.getType() != boolean.class) throw new NoSuchFieldException("offline state");
+            if (karaoke.settingsParser != null) {
+                settings.getDeclaredMethod(karaoke.settingsParser, byte[].class);
+            }
+            if (karaoke.settingsGetter != null) {
+                Method getter = settings.getDeclaredMethod(karaoke.settingsGetter);
+                if (getter.getReturnType() != boolean.class) throw new NoSuchMethodException("offline getter");
+            }
         });
         at("karaoke.optional", () -> {
             type(karaoke.optional).getMethod("c");
@@ -203,11 +212,13 @@ final class SpotifyMappingCheck {
         });
         at("karaoke.repository", () -> {
             type(karaoke.mapper).getField("c");
-            type(karaoke.repository).getField("d");
+            Class<?> repo = type(karaoke.repository);
+            repo.getField("d");
+            repo.getMethod(karaoke.repositoryMethod, String.class, String.class);
         });
         at("karaoke.player", () -> {
             type(karaoke.pool).getMethod("c");
-            type(karaoke.stateFlow).getMethod("e");
+            type(karaoke.stateFlow).getMethod(karaoke.stateFlowMethod);
         });
         at("karaoke.services", () -> {
             if (karaoke.services.isEmpty()) throw new NoSuchMethodException("no service types");

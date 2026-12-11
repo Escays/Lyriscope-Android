@@ -16,11 +16,13 @@ public final class PlayerProgressView extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private long positionMs;
+    private long preDragPositionMs;
     private long durationMs;
     private float drawnEndX = Float.NaN;
     private long drawnDurationMs = -1L;
     private boolean dragging;
     private OnSeekListener seekListener;
+    private OnScrubListener scrubListener;
 
     public PlayerProgressView(Context context) {
         super(context);
@@ -56,6 +58,14 @@ public final class PlayerProgressView extends View {
 
     void setOnSeekListener(OnSeekListener seekListener) {
         this.seekListener = seekListener;
+    }
+
+    void setOnScrubListener(OnScrubListener scrubListener) {
+        this.scrubListener = scrubListener;
+    }
+
+    boolean isDragging() {
+        return dragging;
     }
 
     private void init() {
@@ -97,14 +107,21 @@ public final class PlayerProgressView extends View {
         }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                preDragPositionMs = positionMs;
                 dragging = true;
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 updateFromTouch(event.getX());
+                if (scrubListener != null) {
+                    scrubListener.onScrubChanged(positionMs, true);
+                }
                 return true;
             case MotionEvent.ACTION_MOVE:
                 updateFromTouch(event.getX());
+                if (scrubListener != null) {
+                    scrubListener.onScrubChanged(positionMs, true);
+                }
                 return true;
             case MotionEvent.ACTION_UP:
                 updateFromTouch(event.getX());
@@ -112,13 +129,20 @@ public final class PlayerProgressView extends View {
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(false);
                 }
+                if (scrubListener != null) {
+                    scrubListener.onScrubChanged(positionMs, false);
+                }
                 seekListener.onSeekRequested(positionMs);
                 performClick();
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 dragging = false;
+                positionMs = preDragPositionMs;
                 if (getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                if (scrubListener != null) {
+                    scrubListener.onScrubChanged(positionMs, false);
                 }
                 invalidate();
                 return true;
@@ -144,8 +168,8 @@ public final class PlayerProgressView extends View {
 
         float centerY = height * 0.5f;
         float trackStroke = dp(3.6f);
-        float thumbRadius = dp(5.0f);
-        float horizontalInset = thumbRadius + Math.max(1f, trackStroke * 0.25f);
+        float thumbRadius = dragging ? dp(7.0f) : dp(5.0f);
+        float horizontalInset = dp(7.0f) + Math.max(1f, trackStroke * 0.25f);
         float trackStart = Math.min(horizontalInset, width * 0.5f);
         float trackEnd = Math.max(trackStart, width - horizontalInset);
         float endX = progressEndX();
@@ -167,7 +191,7 @@ public final class PlayerProgressView extends View {
 
     private float progressEndX() {
         float width = getWidth();
-        float inset = dp(5f) + Math.max(1f, dp(3.6f) * 0.25f);
+        float inset = dp(7.0f) + Math.max(1f, dp(3.6f) * 0.25f);
         float start = Math.min(inset, width * 0.5f);
         float end = Math.max(start, width - inset);
         float progress = durationMs <= 0L ? 0f : positionMs / (float) durationMs;
@@ -177,8 +201,7 @@ public final class PlayerProgressView extends View {
     private void updateFromTouch(float x) {
         float width = Math.max(1f, getWidth());
         float trackStroke = dp(3.6f);
-        float thumbRadius = dp(5.0f);
-        float horizontalInset = thumbRadius + Math.max(1f, trackStroke * 0.25f);
+        float horizontalInset = dp(7.0f) + Math.max(1f, trackStroke * 0.25f);
         float trackStart = Math.min(horizontalInset, width * 0.5f);
         float trackEnd = Math.max(trackStart, width - horizontalInset);
         float progress = trackEnd <= trackStart
@@ -194,5 +217,9 @@ public final class PlayerProgressView extends View {
 
     interface OnSeekListener {
         void onSeekRequested(long positionMs);
+    }
+
+    interface OnScrubListener {
+        void onScrubChanged(long positionMs, boolean dragging);
     }
 }

@@ -89,6 +89,7 @@ import android.widget.Switch;
 import android.widget.CheckBox;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -166,9 +167,6 @@ public class BaseLyricsActivity extends Activity implements
     private static final String LYRICS_POPUP_TAB_SYNC = "sync";
     private static final String LYRICS_POPUP_TAB_BACKGROUND = "background";
     private static final String LYRICS_POPUP_TAB_LRCLIB = "lrclib";
-    private static final String CREATOR_PROFILE_ENDPOINT = "https://lyrics.api.ivl.is/user/creator-profile";
-    private static final String SYNC_DATA_SPOTIFY_ORIGIN = "https://xpui.app.spotify.com";
-    private static final String SYNC_DATA_SPOTIFY_REFERER = "https://xpui.app.spotify.com/";
     private static final String UI_HINTS_PREFS = "ui_hints";
     private static final String RESEARCH_PREFS = "research_preferences";
     private static final String UPDATE_PREFS = "app_updates";
@@ -208,7 +206,6 @@ public class BaseLyricsActivity extends Activity implements
     private LyricsRepository lyricsRepository;
     private AiLyricsRepository aiLyricsRepository;
     private FuriganaRepository furiganaRepository;
-    private CreatorSupportRepository creatorSupportRepository;
     private UpdateChecker updateChecker;
     private AiLyricsSettings aiLyricsSettings;
     private LyricsProviderSettings lyricsProviderSettings;
@@ -424,7 +421,6 @@ public class BaseLyricsActivity extends Activity implements
     private Switch interludeLabelsSwitch;
     private Switch syncedLyricsKaraokeSwitch;
     private Switch karaokeBounceSwitch;
-    private Switch preferSyncDataProviderSwitch;
     private Switch preferLyricsTypeFirstSwitch;
     private Switch useSyncCreatorSpeakerColorsSwitch;
     private Switch landscapeAutoHideControlsSwitch;
@@ -563,10 +559,6 @@ public class BaseLyricsActivity extends Activity implements
         lyricsWordSyncFailed = false;
         refreshWordSyncIndicator();
     };
-    private final Map<String, CreatorSupportRepository.Presentation> creatorSupportPresentations = new HashMap<>();
-    private String creatorSupportInFlightKey = "";
-    private String creatorSupportResolvedKey = "";
-    private long creatorSupportGeneration;
     private long aiSupplementGeneration;
     private long aiMetadataGeneration;
     private String currentTmiRequestKey = "";
@@ -856,7 +848,6 @@ public class BaseLyricsActivity extends Activity implements
                 false, onboardingMotionObserver);
         lyricsProviderSettings = new LyricsProviderSettings(this);
         migrateLegacyArtworkSolidBackground();
-        creatorSupportRepository = new CreatorSupportRepository(this);
         aiLyricsRepository = new AiLyricsRepository(this);
         furiganaRepository = new FuriganaRepository(this);
         lyricsRepository = new LyricsRepository(this);
@@ -1176,9 +1167,6 @@ public class BaseLyricsActivity extends Activity implements
         }
         if (updateChecker != null) {
             updateChecker.shutdown();
-        }
-        if (creatorSupportRepository != null) {
-            creatorSupportRepository.shutdown();
         }
         destroyInAppBrowserWebView();
         if (vinylPlayerModeView != null) {
@@ -2716,6 +2704,17 @@ public class BaseLyricsActivity extends Activity implements
 
         playerProgressView = new PlayerProgressView(this);
         playerProgressView.setOnSeekListener(this::seekPlayerToPosition);
+        playerProgressView.setOnScrubListener((scrubPosMs, dragging) -> {
+            long duration = currentTrack == null ? 0L : currentTrack.durationMs;
+            if (elapsedView != null) {
+                setTextIfChanged(elapsedView, formatTime(scrubPosMs));
+                elapsedView.setTextColor(dragging ? Color.WHITE : Color.argb(204, 255, 255, 255));
+                elapsedView.setTypeface(dragging ? AppFonts.bold(this) : AppFonts.regular(this));
+            }
+            if (remainingView != null) {
+                setTextIfChanged(remainingView, formatRemaining(scrubPosMs, duration));
+            }
+        });
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(24)
@@ -3263,6 +3262,17 @@ public class BaseLyricsActivity extends Activity implements
 
         playerProgressView = new PlayerProgressView(this);
         playerProgressView.setOnSeekListener(this::seekPlayerToPosition);
+        playerProgressView.setOnScrubListener((scrubPosMs, dragging) -> {
+            long duration = currentTrack == null ? 0L : currentTrack.durationMs;
+            if (elapsedView != null) {
+                setTextIfChanged(elapsedView, formatTime(scrubPosMs));
+                elapsedView.setTextColor(dragging ? Color.WHITE : Color.argb(204, 255, 255, 255));
+                elapsedView.setTypeface(dragging ? AppFonts.bold(this) : AppFonts.regular(this));
+            }
+            if (remainingView != null) {
+                setTextIfChanged(remainingView, formatRemaining(scrubPosMs, duration));
+            }
+        });
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(22)
@@ -3899,6 +3909,8 @@ public class BaseLyricsActivity extends Activity implements
         page.addView(lyricsPinchBadge, pinchParams);
 
         lyricsTransportBar = buildLyricsTransportBar();
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         LinearLayout.LayoutParams transportParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3959,8 +3971,12 @@ public class BaseLyricsActivity extends Activity implements
      * play/pause button that drives Spotify's own media session through the existing transport path.
      */
     private View buildLyricsTransportBar() {
+        boolean nativeLayout = lyricsPageSettings != null && lyricsPageSettings.nativeTransportLayout();
+
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
+        column.setClipChildren(false);
+        column.setClipToPadding(false);
         column.setTag("lyrics.transport");
 
         // Small floating buttons above the progress bar: translation toggle and the existing karaoke
@@ -3968,6 +3984,8 @@ public class BaseLyricsActivity extends Activity implements
         lyricsActionRow = new LinearLayout(this);
         lyricsActionRow.setOrientation(LinearLayout.HORIZONTAL);
         lyricsActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        lyricsActionRow.setClipChildren(false);
+        lyricsActionRow.setClipToPadding(false);
 
         lyricsTranslationButton = lyricsActionButton(ui("lyrics_action.translation"));
         lyricsTranslationButton.setTag("lyrics.translation");
@@ -3988,54 +4006,99 @@ public class BaseLyricsActivity extends Activity implements
         column.addView(lyricsActionRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout progressRow = new LinearLayout(this);
-        progressRow.setOrientation(LinearLayout.HORIZONTAL);
-        progressRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams progressRowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        progressRowParams.topMargin = dp(6);
-
-        lyricsPositionLabel = label(formatTime(0L), 11f, Color.argb(190, 255, 255, 255),
-                AppFonts.regular(this));
-        lyricsPositionLabel.setMinWidth(dp(38));
-        progressRow.addView(lyricsPositionLabel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         lyricsProgressView = new PlayerProgressView(this);
         lyricsProgressView.setContentDescription(ui("debug.play_pause"));
         lyricsProgressView.setOnSeekListener(this::seekPlayerToPosition);
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(0, dp(30), 1f);
-        progressParams.leftMargin = dp(8);
-        progressParams.rightMargin = dp(8);
-        progressRow.addView(lyricsProgressView, progressParams);
-
-        lyricsDurationLabel = label(formatTime(0L), 11f, Color.argb(190, 255, 255, 255),
-                AppFonts.regular(this));
-        lyricsDurationLabel.setMinWidth(dp(38));
-        lyricsDurationLabel.setGravity(Gravity.END);
-        progressRow.addView(lyricsDurationLabel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        lyricsProgressView.setOnScrubListener((scrubPosMs, dragging) -> {
+            if (lyricsPositionLabel != null) {
+                setTextIfChanged(lyricsPositionLabel, formatTime(scrubPosMs));
+                lyricsPositionLabel.setTextColor(dragging ? Color.WHITE : Color.argb(185, 255, 255, 255));
+                lyricsPositionLabel.setTypeface(dragging ? AppFonts.bold(this) : AppFonts.regular(this));
+            }
+        });
 
         lyricsPlayPauseButton = new TransportButtonView(this, TransportButtonView.TYPE_PLAY_PAUSE, true);
         lyricsPlayPauseButton.setContentDescription(ui("debug.play_pause"));
         lyricsPlayPauseButton.setOnClickListener(view -> runTransportCommand(NowPlayingService::togglePlayback));
 
-        // Two layouts share the same control: the default puts play/pause on its own centred row,
-        // the compact one keeps it at the end of the progress row.
-        boolean compact = lyricsPageSettings != null && lyricsPageSettings.playButtonOnTheRight();
-        column.addView(progressRow, progressRowParams);
-        if (compact) {
-            LinearLayout.LayoutParams inline = new LinearLayout.LayoutParams(dp(46), dp(46));
-            inline.leftMargin = dp(2);
-            progressRow.addView(lyricsPlayPauseButton, inline);
-        } else {
+        if (nativeLayout) {
+            // Spotify native layout: full-width progress bar aligned to the lyrics margin,
+            // timestamps directly underneath at left/right ends, and centred play/pause button below.
+            LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
+            progressParams.topMargin = dp(10);
+            progressParams.leftMargin = -dp(8);
+            progressParams.rightMargin = -dp(8);
+            column.addView(lyricsProgressView, progressParams);
+
+            LinearLayout timeRow = new LinearLayout(this);
+            timeRow.setOrientation(LinearLayout.HORIZONTAL);
+            timeRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams timeRowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            timeRowParams.topMargin = -dp(2);
+
+            lyricsPositionLabel = label(formatTime(0L), 12f, Color.argb(185, 255, 255, 255),
+                    AppFonts.regular(this));
+            lyricsPositionLabel.setGravity(Gravity.START);
+            timeRow.addView(lyricsPositionLabel, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            View spacer = new View(this);
+            timeRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+            lyricsDurationLabel = label(formatTime(0L), 12f, Color.argb(185, 255, 255, 255),
+                    AppFonts.regular(this));
+            lyricsDurationLabel.setGravity(Gravity.END);
+            timeRow.addView(lyricsDurationLabel, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            column.addView(timeRow, timeRowParams);
+
             LinearLayout buttonRow = new LinearLayout(this);
             buttonRow.setOrientation(LinearLayout.HORIZONTAL);
             buttonRow.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams buttonRowParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            buttonRowParams.topMargin = dp(2);
-            buttonRow.addView(lyricsPlayPauseButton, new LinearLayout.LayoutParams(dp(56), dp(56)));
+            buttonRowParams.topMargin = dp(4);
+            buttonRowParams.bottomMargin = dp(6);
+            buttonRow.addView(lyricsPlayPauseButton, new LinearLayout.LayoutParams(dp(68), dp(68)));
+            column.addView(buttonRow, buttonRowParams);
+        } else {
+            LinearLayout progressRow = new LinearLayout(this);
+            progressRow.setOrientation(LinearLayout.HORIZONTAL);
+            progressRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams progressRowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            progressRowParams.topMargin = dp(6);
+
+            lyricsPositionLabel = label(formatTime(0L), 11f, Color.argb(190, 255, 255, 255),
+                    AppFonts.regular(this));
+            lyricsPositionLabel.setMinWidth(dp(38));
+            progressRow.addView(lyricsPositionLabel, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(0, dp(30), 1f);
+            progressParams.leftMargin = dp(8);
+            progressParams.rightMargin = dp(8);
+            progressRow.addView(lyricsProgressView, progressParams);
+
+            lyricsDurationLabel = label(formatTime(0L), 11f, Color.argb(190, 255, 255, 255),
+                    AppFonts.regular(this));
+            lyricsDurationLabel.setMinWidth(dp(38));
+            lyricsDurationLabel.setGravity(Gravity.END);
+            progressRow.addView(lyricsDurationLabel, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            column.addView(progressRow, progressRowParams);
+
+            LinearLayout buttonRow = new LinearLayout(this);
+            buttonRow.setOrientation(LinearLayout.HORIZONTAL);
+            buttonRow.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams buttonRowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            buttonRowParams.topMargin = dp(6);
+            buttonRow.addView(lyricsPlayPauseButton, new LinearLayout.LayoutParams(dp(68), dp(68)));
             column.addView(buttonRow, buttonRowParams);
         }
         return column;
@@ -4111,20 +4174,31 @@ public class BaseLyricsActivity extends Activity implements
                 result.pronunciationProviderLabel, result.translationProviderLabel);
     }
     private void updateLyricsTransport(long positionMs, long durationMs) {
+        boolean dragging = lyricsProgressView != null && lyricsProgressView.isDragging();
         if (lyricsProgressView != null) {
             lyricsProgressView.setProgress(positionMs, durationMs);
         }
-        if (lyricsPositionLabel != null) {
-            lyricsPositionLabel.setText(formatTime(positionMs));
+        if (lyricsPositionLabel != null && !dragging) {
+            setTextIfChanged(lyricsPositionLabel, formatTime(positionMs));
         }
         if (lyricsDurationLabel != null) {
-            lyricsDurationLabel.setText(formatTime(durationMs));
+            setTextIfChanged(lyricsDurationLabel, formatTime(durationMs));
         }
     }
 
     private void syncLyricsTransportPlaybackState(boolean playing) {
         if (lyricsPlayPauseButton != null) {
             lyricsPlayPauseButton.setPlaying(playing);
+        }
+    }
+
+    /** Dim the lyrics page background smoothly while native sing-along mode is active. */
+    protected void setSingAlongImmersive(boolean active) {
+        if (backgroundView != null) {
+            backgroundView.setSingAlongImmersive(active);
+        }
+        if (pictureInPictureBackgroundView != null) {
+            pictureInPictureBackgroundView.setSingAlongImmersive(active);
         }
     }
 
@@ -4141,13 +4215,19 @@ public class BaseLyricsActivity extends Activity implements
                 ? null : effectiveBackgroundSettings(aiLyricsSettings.snapshot());
         // "跟随封面" is a property of the solid background, not an override above every mode: it only
         // supplies the colour while the solid background is the one being drawn.
-        boolean enabled = background != null
-                && AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(background.mode)
+        boolean solidMode = background != null
+                && AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(background.mode);
+        boolean spotifyStyle = solidMode
+                && AiLyricsSettings.SOLID_SOURCE_SPOTIFY.equals(background.solidSource);
+        boolean autoStyle = solidMode
                 && AiLyricsSettings.SOLID_SOURCE_AUTO.equals(background.solidSource);
-        if (!enabled || currentTrack == null) {
+        if ((!autoStyle && !spotifyStyle) || currentTrack == null) {
             backgroundView.setStableSolidColor(0);
             if (pictureInPictureBackgroundView != null) {
                 pictureInPictureBackgroundView.setStableSolidColor(0);
+            }
+            if (settingsPreviewView != null) {
+                settingsPreviewView.invalidate();
             }
             stableBackgroundTrackKey = "";
             stableBackgroundHadArtwork = false;
@@ -4155,6 +4235,21 @@ public class BaseLyricsActivity extends Activity implements
         }
         String trackKey = currentTrack.stableKey();
         stableBackgroundTrackKey = trackKey;
+        if (spotifyStyle) {
+            TrackColorResolver.resolveSpotify(trackKey, artwork, (resolvedKey, colors, fromArtwork) -> {
+                if (!resolvedKey.equals(stableBackgroundTrackKey) || backgroundView == null) return;
+                stableBackgroundColors.put(resolvedKey, colors.topColor);
+                stableBackgroundHadArtwork = fromArtwork;
+                backgroundView.setStableSolidGradient(colors.topColor, colors.bottomColor);
+                if (pictureInPictureBackgroundView != null) {
+                    pictureInPictureBackgroundView.setStableSolidGradient(colors.topColor, colors.bottomColor);
+                }
+                if (settingsPreviewView != null) {
+                    settingsPreviewView.invalidate();
+                }
+            });
+            return;
+        }
         TrackColorResolver.resolve(trackKey, artwork, (resolvedKey, color, fromArtwork) -> {
             if (!resolvedKey.equals(stableBackgroundTrackKey) || backgroundView == null) return;
             stableBackgroundColors.put(resolvedKey, color);
@@ -4162,6 +4257,9 @@ public class BaseLyricsActivity extends Activity implements
             backgroundView.setStableSolidColor(color);
             if (pictureInPictureBackgroundView != null) {
                 pictureInPictureBackgroundView.setStableSolidColor(color);
+            }
+            if (settingsPreviewView != null) {
+                settingsPreviewView.invalidate();
             }
         });
     }
@@ -5564,49 +5662,7 @@ public class BaseLyricsActivity extends Activity implements
         });
         page.requestApplyInsets();
 
-        inAppBrowserWebView = new AccessibleWebView(this);
-        inAppBrowserWebView.setBackgroundColor(inAppBrowserBackgroundColor());
-        inAppBrowserWebView.setHapticFeedbackEnabled(false);
-        inAppBrowserWebView.setOnLongClickListener(view -> true);
-        WebSettings settings = inAppBrowserWebView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setSafeBrowsingEnabled(true);
-        settings.setLoadWithOverviewMode(true);
-        settings.setUseWideViewPort(true);
-        attachInAppBrowserContentSwipe(inAppBrowserWebView);
-        inAppBrowserWebView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (request == null || request.getUrl() == null || !request.isForMainFrame()) {
-                    return false;
-                }
-                String url = request.getUrl().toString();
-                return shouldOpenBrowserNavigationExternally(url);
-            }
-
-            @Override
-            @SuppressWarnings("deprecation")
-            public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return shouldOpenBrowserNavigationExternally(url);
-            }
-
-            @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                showInAppBrowserLoading(true);
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                injectInAppBrowserProfileCss(view, url);
-                handler.postDelayed(() -> showInAppBrowserLoading(false), 80L);
-            }
-        });
+        inAppBrowserWebView = createInAppBrowserWebView();
         inAppBrowserSheet.addView(inAppBrowserWebView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -7029,6 +7085,14 @@ public class BaseLyricsActivity extends Activity implements
             @Override public boolean embedded() {
                 return IvLyricsBridge.isEmbedded(BaseLyricsActivity.this);
             }
+
+            @Override public int previewSolidTopColor() {
+                return backgroundView == null ? 0 : backgroundView.stableSolidColor();
+            }
+
+            @Override public int previewSolidBottomColor() {
+                return backgroundView == null ? 0 : backgroundView.stableSolidBottomColor();
+            }
         });
         host.addView(settingsPreviewView, topMargin(matchWrap(), dp(8)));
         return host;
@@ -7786,15 +7850,6 @@ public class BaseLyricsActivity extends Activity implements
             lyricsProviderSettings.setTypeFirst(isChecked);
             onLyricsProviderSettingsChanged(false);
         });
-        preferSyncDataProviderSwitch = settingsToggle(group, ui("setting.prefer_sync_data_provider"),
-                ui("setting.prefer_sync_data_provider_desc"));
-        preferSyncDataProviderSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSettingsEvents || lyricsProviderSettings == null) {
-                return;
-            }
-            lyricsProviderSettings.setPreferSyncDataProvider(isChecked);
-            onLyricsProviderSettingsChanged(false);
-        });
         lyricsLookupChain = settingsKit.flow(6f, 8f);
         lyricsLookupChain.setPaddingRelative(dp(16), dp(12), dp(16), dp(14));
         lyricsLookupChain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -8221,6 +8276,7 @@ public class BaseLyricsActivity extends Activity implements
         // "跟随封面" is not a mode of its own: it is the solid background with an automatic colour.
         List<SettingsKit.Option> sources = new ArrayList<>();
         sources.add(new SettingsKit.Option(AiLyricsSettings.SOLID_SOURCE_AUTO, ui("setting.solid_source_auto")));
+        sources.add(new SettingsKit.Option(AiLyricsSettings.SOLID_SOURCE_SPOTIFY, ui("setting.solid_source_spotify")));
         sources.add(new SettingsKit.Option(AiLyricsSettings.SOLID_SOURCE_FIXED, ui("setting.solid_source_fixed")));
         SettingsKit.Choice solidSourceChoice = settingsKit.segmented(sources,
                 AiLyricsSettings.SOLID_SOURCE_FIXED, value -> {
@@ -8230,7 +8286,11 @@ public class BaseLyricsActivity extends Activity implements
                     setSolidSourceEverywhere(value);
                     stableBackgroundTrackKey = "";
                     stableBackgroundHadArtwork = false;
-                    applyStableBackgroundColor(currentTrack == null ? null : currentTrack.artwork);
+                    applyStableBackgroundColor(currentArtworkBitmap != null ? currentArtworkBitmap
+                            : (currentTrack == null ? null : currentTrack.artwork));
+                    if (settingsPreviewView != null) {
+                        settingsPreviewView.invalidate();
+                    }
                     refreshSettingsVisibility();
                     showSavedToast(ui("toast.settings_saved"));
                 });
@@ -8253,7 +8313,8 @@ public class BaseLyricsActivity extends Activity implements
             updateBackgroundSettingsUi(snapshot, false);
             applyBackgroundSettings(snapshot);
         };
-        settingsStackRow(tune, ui("setting.brightness"), ui("setting.brightness_desc"), brightness.view);
+        View brightnessRow = settingsStackRow(tune, ui("setting.brightness"), ui("setting.brightness_desc"), brightness.view);
+        settingsConditional(brightnessRow, this::isDynamicBackgroundSelected, backgroundLabel);
         SettingsKit.Range blur = settingsRange(0, 100, 1, "%", ui("setting.blur"));
         backgroundBlurSeekBar = blur.seekBar;
         blur.listener = (value, commit) -> {
@@ -8265,7 +8326,8 @@ public class BaseLyricsActivity extends Activity implements
             updateBackgroundSettingsUi(snapshot, false);
             applyBackgroundSettings(snapshot);
         };
-        settingsStackRow(tune, ui("setting.blur"), ui("setting.blur_desc"), blur.view);
+        View blurRow = settingsStackRow(tune, ui("setting.blur"), ui("setting.blur_desc"), blur.view);
+        settingsConditional(blurRow, this::isDynamicBackgroundSelected, backgroundLabel);
         backgroundNoiseSwitch = settingsToggle(tune, ui("setting.noise"), ui("setting.noise_desc"));
         backgroundNoiseSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
@@ -8275,6 +8337,7 @@ public class BaseLyricsActivity extends Activity implements
             applyBackgroundSettings(aiLyricsSettings.snapshot());
             showSavedToast(isChecked ? ui("toast.background_noise_on") : ui("toast.background_noise_off"));
         });
+        settingsConditional(backgroundNoiseSwitch, this::isDynamicBackgroundSelected, backgroundLabel);
         backgroundReduceMotionSwitch = settingsToggle(tune, ui("setting.reduce_motion"), ui("setting.reduce_motion_desc"));
         backgroundReduceMotionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (suppressSettingsEvents || aiLyricsSettings == null) {
@@ -8284,6 +8347,7 @@ public class BaseLyricsActivity extends Activity implements
             applyBackgroundSettings(aiLyricsSettings.snapshot());
             showSavedToast(isChecked ? ui("toast.reduce_motion_on") : ui("toast.reduce_motion_off"));
         });
+        settingsConditional(backgroundReduceMotionSwitch, this::isDynamicBackgroundSelected, backgroundLabel);
         if (embedded) {
             playerCardBackgroundSwitch = settingsToggle(tune, ui("setting.player_card_background"),
                     ui("setting.player_card_background_desc"));
@@ -8453,16 +8517,30 @@ public class BaseLyricsActivity extends Activity implements
 
         List<SettingsKit.Option> positions = new ArrayList<>();
         positions.add(new SettingsKit.Option("center", ui("lyrics_enhance.play_center")));
-        positions.add(new SettingsKit.Option("right", ui("lyrics_enhance.play_right")));
+        positions.add(new SettingsKit.Option("native", ui("lyrics_enhance.play_right")));
         SettingsKit.Choice positionChoice = settingsKit.segmented(positions,
-                lyricsPageSettings.playButtonOnTheRight() ? "right" : "center",
+                lyricsPageSettings.nativeTransportLayout() ? "native" : "center",
                 value -> {
-                    lyricsPageSettings.setPlayButtonOnTheRight("right".equals(value));
+                    lyricsPageSettings.setNativeTransportLayout("native".equals(value));
                     rebuildLyricsTransportBar();
                     showSavedToast(ui("toast.settings_saved"));
                 });
         focusableItems(positionChoice);
         settingsStackRow(group, ui("lyrics_enhance.play_position"), null, positionChoice.view);
+
+        if (IvLyricsBridge.isEmbedded(this)) {
+            Switch inlineLyrics = settingsToggle(group, ui("lyrics_enhance.inline_lyrics"),
+                    ui("lyrics_enhance.inline_lyrics_desc"));
+            inlineLyrics.setChecked(lyricsPageSettings.inlineLyricsEnabled());
+            inlineLyrics.setOnCheckedChangeListener((button, checked) -> {
+                if (suppressSettingsEvents) {
+                    return;
+                }
+                lyricsPageSettings.setInlineLyricsEnabled(checked);
+                IvLyricsBridge.notifyInlineLyricsEnabledChanged(checked);
+                showSavedToast(ui("toast.settings_saved"));
+            });
+        }
     }
 
     /** Rebuilds the bottom bar in place so a layout change is visible without reopening the page. */
@@ -8495,6 +8573,11 @@ public class BaseLyricsActivity extends Activity implements
     private boolean isSolidBackgroundSelected() {
         if (aiLyricsSettings == null) return false;
         return AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(aiLyricsSettings.snapshot().background.mode);
+    }
+
+    /** Dynamic background modes (album artwork / blur gradient) where brightness, blur, noise and motion apply. */
+    private boolean isDynamicBackgroundSelected() {
+        return !isSolidBackgroundSelected();
     }
 
     /** The former option buttons' behaviour: save, refresh the background and confirm. */
@@ -10302,14 +10385,13 @@ public class BaseLyricsActivity extends Activity implements
         }
     }
 
-    /** The lookup order as a chain: ivLyrics Sync first when preferred, then lyric types or providers. */
+    /** The lookup order as a chain of lyric types or enabled providers. */
     private void updateLyricsLookupChain() {
         if (lyricsLookupChain == null || lyricsProviderSettings == null || settingsKit == null) return;
         SettingsKit kit = settingsKit;
         lyricsLookupChain.removeAllViews();
         LyricsProviderSettings.Snapshot snapshot = lyricsProviderSettings.snapshot();
         List<String> steps = new ArrayList<>();
-        if (snapshot.preferSyncDataProvider) steps.add("ivLyrics Sync");
         if (snapshot.typeFirst) {
             for (String key : new String[]{"lyrics_provider.karaoke", "lyrics_provider.synced", "lyrics_provider.plain"}) {
                 steps.add(ui(key).replaceAll("\\s*\\([^)]*\\)", ""));
@@ -10329,11 +10411,9 @@ public class BaseLyricsActivity extends Activity implements
                 lyricsLookupChain.addView(arrow);
                 description.append(" → ");
             }
-            boolean sync = index == 0 && snapshot.preferSyncDataProvider;
-            TextView step = kit.text(steps.get(index), 13f, sync ? kit.p.accentText : kit.p.text, kit.semi);
+            TextView step = kit.text(steps.get(index), 13f, kit.p.text, kit.semi);
             step.setPaddingRelative(dp(10), dp(6), dp(10), dp(6));
-            step.setBackground(sync ? kit.rect(kit.p.accentSoft, 6f, kit.p.accentLine, 1f)
-                    : kit.rect(kit.p.surface2, 6f, kit.p.line2, 1f));
+            step.setBackground(kit.rect(kit.p.surface2, 6f, kit.p.line2, 1f));
             step.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             lyricsLookupChain.addView(step);
             description.append(steps.get(index));
@@ -10811,6 +10891,7 @@ public class BaseLyricsActivity extends Activity implements
                 : editableTrackBackgroundSettings().solidSource;
         String[][] options = {
                 {AiLyricsSettings.SOLID_SOURCE_AUTO, ui("setting.solid_source_auto")},
+                {AiLyricsSettings.SOLID_SOURCE_SPOTIFY, ui("setting.solid_source_spotify")},
                 {AiLyricsSettings.SOLID_SOURCE_FIXED, ui("setting.solid_source_fixed")}
         };
         for (int index = 0; index < options.length; index++) {
@@ -15501,11 +15582,6 @@ public class BaseLyricsActivity extends Activity implements
                 preferLyricsTypeFirstSwitch.setChecked(providerSettings.typeFirst);
                 suppressSettingsEvents = false;
             }
-            if (preferSyncDataProviderSwitch != null) {
-                suppressSettingsEvents = true;
-                preferSyncDataProviderSwitch.setChecked(providerSettings.preferSyncDataProvider);
-                suppressSettingsEvents = false;
-            }
             rebuildLyricsProviderSettingsUi();
         }
         if (landscapeAutoHideControlsSwitch != null) {
@@ -15968,10 +16044,6 @@ public class BaseLyricsActivity extends Activity implements
         }
         if (lyricsRepository != null) {
             lyricsRepository.clearCacheForTrack(key);
-            lyricsRepository.clearSyncDataCacheForIsrc(nonEmpty(
-                    currentBaseLyricsResult == null ? "" : currentBaseLyricsResult.isrc,
-                    nonEmpty(currentResolvedIsrc, snapshot.isrc)
-            ));
         }
         if (aiLyricsRepository != null) {
             aiLyricsRepository.clearTrackCache(key);
@@ -18252,7 +18324,6 @@ public class BaseLyricsActivity extends Activity implements
         updateLyricsProviderAttribution(result);
         updateLyricsContributorCredit(result);
         refreshSongMeaningForLyrics(result);
-        requestCreatorSupportPresentations(result);
         applyLandscapeNoLyricsLayout(true);
     }
 
@@ -18486,22 +18557,13 @@ public class BaseLyricsActivity extends Activity implements
         }
 
         int visibleContributorLimit = 3;
-        boolean hasLinkedContributor = hasLinkedContributor(contributors, visibleContributorLimit);
-        lyricsContributorView.setText(contributorCreditText(contributors, visibleContributorLimit, hasLinkedContributor));
+        lyricsContributorView.setText(contributorCreditText(contributors, visibleContributorLimit, false));
         lyricsContributorView.setVisibility(View.VISIBLE);
         lyricsContributorView.setOnClickListener(null);
-        if (!hasLinkedContributor) {
-            lyricsContributorView.setMovementMethod(null);
-            lyricsContributorView.setClickable(false);
-            lyricsContributorView.setLinksClickable(false);
-            lyricsContributorView.setTextColor(Color.argb(92, 255, 255, 255));
-            return;
-        }
-        lyricsContributorView.setMovementMethod(LinkMovementMethod.getInstance());
-        lyricsContributorView.setHighlightColor(Color.TRANSPARENT);
-        lyricsContributorView.setLinksClickable(true);
-        lyricsContributorView.setTextColor(Color.argb(118, 255, 255, 255));
-        lyricsContributorView.setClickable(true);
+        lyricsContributorView.setMovementMethod(null);
+        lyricsContributorView.setClickable(false);
+        lyricsContributorView.setLinksClickable(false);
+        lyricsContributorView.setTextColor(Color.argb(92, 255, 255, 255));
     }
 
     private SpannableString contributorCreditText(
@@ -18510,106 +18572,7 @@ public class BaseLyricsActivity extends Activity implements
             boolean allowProfileLinks
     ) {
         String names = contributorNames(contributors, limit);
-        SpannableString text = new SpannableString(uiFormat("lyrics.credit_sync_by_format", names));
-        if (contributors == null || contributors.isEmpty()) {
-            return text;
-        }
-        int namesStart = text.toString().indexOf(names);
-        if (namesStart < 0) {
-            return text;
-        }
-        int count = Math.min(Math.max(1, limit), contributors.size());
-        int searchFrom = namesStart;
-        for (int index = 0; index < count; index++) {
-            LyricsResult.SyncContributor contributor = contributors.get(index);
-            if (contributor == null || contributor.name.isEmpty()) {
-                continue;
-            }
-            String displayName = contributorDisplayName(contributor);
-            int start = text.toString().indexOf(displayName, searchFrom);
-            if (start < 0) {
-                continue;
-            }
-            int end = start + displayName.length();
-            CreatorSupportRepository.Presentation support =
-                    creatorSupportPresentations.get(contributor.userHash);
-            if (support != null && support.hasDecoration()) {
-                text.setSpan(
-                        new SupporterNameSpan(support),
-                        start,
-                        end,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                );
-            }
-            if (allowProfileLinks
-                    && !contributor.anonymous
-                    && contributor.profileAvailable
-                    && !contributor.userHash.isEmpty()) {
-                text.setSpan(new ClickableSpan() {
-                    @Override
-                    public void onClick(View widget) {
-                        openSyncContributorProfile(contributor);
-                    }
-
-                    @Override
-                    public void updateDrawState(TextPaint ds) {
-                        super.updateDrawState(ds);
-                        if (support == null || !support.hasDecoration()) {
-                            ds.setColor(Color.argb(150, 255, 255, 255));
-                        }
-                        ds.setUnderlineText(false);
-                    }
-                }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            searchFrom = end;
-        }
-        return text;
-    }
-
-    private void requestCreatorSupportPresentations(LyricsResult result) {
-        if (creatorSupportRepository == null) {
-            return;
-        }
-        String requestKey = creatorSupportRequestKey(result);
-        if (requestKey.isEmpty()) {
-            creatorSupportPresentations.clear();
-            creatorSupportInFlightKey = "";
-            creatorSupportResolvedKey = "";
-            return;
-        }
-        if (requestKey.equals(creatorSupportInFlightKey) || requestKey.equals(creatorSupportResolvedKey)) {
-            return;
-        }
-
-        creatorSupportInFlightKey = requestKey;
-        long generation = ++creatorSupportGeneration;
-        creatorSupportRepository.load(result.contributors, presentations -> handler.post(() -> {
-            if (generation != creatorSupportGeneration
-                    || !requestKey.equals(creatorSupportRequestKey(currentLyricsResult))) {
-                return;
-            }
-            creatorSupportPresentations.clear();
-            creatorSupportPresentations.putAll(presentations);
-            creatorSupportInFlightKey = "";
-            creatorSupportResolvedKey = requestKey;
-            updateLyricsProviderAttribution(currentLyricsResult);
-            updateLyricsContributorCredit(currentLyricsResult);
-        }));
-    }
-
-    private String creatorSupportRequestKey(LyricsResult result) {
-        if (result == null || result.contributors.isEmpty()) {
-            return "";
-        }
-        StringBuilder builder = new StringBuilder(currentLyricsKey == null ? "" : currentLyricsKey);
-        int count = Math.min(3, result.contributors.size());
-        for (int index = 0; index < count; index++) {
-            LyricsResult.SyncContributor contributor = result.contributors.get(index);
-            if (contributor != null && !contributor.userHash.isEmpty()) {
-                builder.append('|').append(contributor.userHash);
-            }
-        }
-        return builder.indexOf("|") < 0 ? "" : builder.toString();
+        return new SpannableString(uiFormat("lyrics.credit_sync_by_format", names));
     }
 
     private String contributorNames(List<LyricsResult.SyncContributor> contributors, int limit) {
@@ -18626,29 +18589,12 @@ public class BaseLyricsActivity extends Activity implements
             if (builder.length() > 0) {
                 builder.append(", ");
             }
-			builder.append(contributorDisplayName(contributor));
+            builder.append(contributorDisplayName(contributor));
         }
         if (contributors.size() > count) {
             builder.append(" +").append(contributors.size() - count);
         }
         return builder.toString();
-    }
-
-    private boolean hasLinkedContributor(List<LyricsResult.SyncContributor> contributors, int limit) {
-        if (contributors == null) {
-            return false;
-        }
-        int count = Math.min(Math.max(1, limit), contributors.size());
-        for (int index = 0; index < count; index++) {
-            LyricsResult.SyncContributor contributor = contributors.get(index);
-            if (contributor != null
-                    && !contributor.anonymous
-                    && contributor.profileAvailable
-                    && !contributor.userHash.isEmpty()) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private String contributorDisplayName(LyricsResult.SyncContributor contributor) {
@@ -18657,110 +18603,6 @@ public class BaseLyricsActivity extends Activity implements
         }
         String name = contributor.name == null ? "" : contributor.name.trim();
         return name.isEmpty() ? ui("lyrics.credit_anonymous") : name;
-    }
-
-    private void openSyncContributorProfile(LyricsResult.SyncContributor contributor) {
-        if (contributor == null
-                || contributor.anonymous
-                || contributor.isPrivate
-                || contributor.userHash.isEmpty()) {
-            return;
-        }
-        String fallbackUrl = syncContributorProfileUrl(contributor.userHash);
-        seekExecutor.execute(() -> {
-            String url = "";
-            try {
-                url = fetchSyncContributorProfileUrl(contributor.userHash, fallbackUrl);
-            } catch (Exception error) {
-                String message = "sync creator profile lookup failed: " + error.getMessage();
-                handler.post(() -> appendLog(message));
-            }
-            String finalUrl = url;
-            handler.post(() -> {
-                if (finalUrl != null && !finalUrl.trim().isEmpty()) {
-                    openContributorProfileUrl(finalUrl);
-                }
-            });
-        });
-    }
-
-    private void openContributorProfileUrl(String url) {
-        openInAppBrowser(url);
-    }
-
-    private String fetchSyncContributorProfileUrl(String userHash, String fallbackUrl) throws Exception {
-        URL endpoint = new URL(CREATOR_PROFILE_ENDPOINT + "?userHash=" + Uri.encode(userHash));
-        HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
-        connection.setConnectTimeout(8_000);
-        connection.setReadTimeout(12_000);
-        connection.setRequestMethod("GET");
-        connection.setRequestProperty("Accept", "application/json");
-        connection.setRequestProperty("User-Agent", "ivLyrics-Android/0.1");
-        connection.setRequestProperty("Origin", SYNC_DATA_SPOTIFY_ORIGIN);
-        connection.setRequestProperty("Referer", SYNC_DATA_SPOTIFY_REFERER);
-        connection.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
-        connection.setRequestProperty("Pragma", "no-cache");
-        try {
-            int status = connection.getResponseCode();
-            if (status == HttpURLConnection.HTTP_UNAUTHORIZED
-                    || status == HttpURLConnection.HTTP_FORBIDDEN
-                    || status == HttpURLConnection.HTTP_NOT_FOUND) {
-                return "";
-            }
-            if (status < 200 || status >= 300) {
-                throw new IOException("HTTP " + status);
-            }
-            JSONObject root = new JSONObject(readSyncContributorProfileBody(connection.getInputStream()));
-            JSONObject data = root.optJSONObject("data");
-            if (!root.optBoolean("success", false) || data == null) {
-                return "";
-            }
-            if (data.optBoolean("anonymous", false)
-                    || data.optBoolean("isPrivate", false)
-                    || (data.has("profilePublic") && !data.optBoolean("profilePublic", true))) {
-                return "";
-            }
-            String identifier = "";
-            JSONObject account = data.optJSONObject("account");
-            if (account != null) {
-                identifier = account.optString("username", "").trim();
-            }
-            if (identifier.isEmpty()) {
-                identifier = data.optString("nickname", "").trim();
-            }
-            if (identifier.isEmpty()) {
-                identifier = data.optString("userHash", "").trim();
-            }
-            if (identifier.isEmpty()) {
-                return fallbackUrl;
-            }
-            return syncContributorProfileUrl(identifier);
-        } finally {
-            connection.disconnect();
-        }
-    }
-
-    private String readSyncContributorProfileBody(InputStream stream) throws IOException {
-        if (stream == null) {
-            return "";
-        }
-        StringBuilder builder = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            char[] buffer = new char[2048];
-            int read;
-            while ((read = reader.read(buffer)) >= 0) {
-                builder.append(buffer, 0, read);
-            }
-        }
-        return builder.toString();
-    }
-
-    private String syncContributorProfileUrl(String identifier) {
-        String safeIdentifier = identifier == null ? "" : identifier.replaceFirst("^@+", "").trim();
-        if (safeIdentifier.isEmpty()) {
-            return "https://lyrics.ivl.is";
-        }
-        return "https://lyrics.ivl.is/@" + Uri.encode(safeIdentifier);
     }
 
     private void configureLyricsViewUiText(LyricsView view) {
@@ -19098,10 +18940,11 @@ public class BaseLyricsActivity extends Activity implements
         updateLyricsTransport(position, duration);
         // Called every 250 ms; the labels change once a second, and an equal setText still
         // lays the label out again and repaints it.
-        if (elapsedView != null) {
+        boolean playerDragging = playerProgressView != null && playerProgressView.isDragging();
+        if (elapsedView != null && !playerDragging) {
             setTextIfChanged(elapsedView, formatTime(position));
         }
-        if (remainingView != null) {
+        if (remainingView != null && !playerDragging) {
             setTextIfChanged(remainingView, formatRemaining(position, duration));
         }
         if (debugProgressView != null) {
@@ -20125,10 +19968,83 @@ public class BaseLyricsActivity extends Activity implements
                 && inAppBrowserPage.getVisibility() == View.VISIBLE;
     }
 
+    private AccessibleWebView createInAppBrowserWebView() {
+        AccessibleWebView webView = new AccessibleWebView(this);
+        webView.setBackgroundColor(inAppBrowserBackgroundColor());
+        webView.setHapticFeedbackEnabled(false);
+        webView.setOnLongClickListener(view -> true);
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSafeBrowsingEnabled(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        attachInAppBrowserContentSwipe(webView);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request == null || request.getUrl() == null || !request.isForMainFrame()) {
+                    return false;
+                }
+                String url = request.getUrl().toString();
+                return shouldOpenBrowserNavigationExternally(url);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return shouldOpenBrowserNavigationExternally(url);
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                showInAppBrowserLoading(true);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                handler.postDelayed(() -> showInAppBrowserLoading(false), 80L);
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                appendLog("in-app browser WebView render process gone (didCrash="
+                        + (detail != null && detail.didCrash()) + "); detaching");
+                showInAppBrowserLoading(false);
+                if (view == inAppBrowserWebView) {
+                    if (inAppBrowserSheet != null) {
+                        inAppBrowserSheet.removeView(inAppBrowserWebView);
+                    }
+                    try {
+                        inAppBrowserWebView.destroy();
+                    } catch (Exception ignored) {
+                    }
+                    inAppBrowserWebView = null;
+                } else if (view != null) {
+                    try {
+                        view.destroy();
+                    } catch (Exception ignored) {
+                    }
+                }
+                showInAppBrowser(false);
+                return true;
+            }
+        });
+        return webView;
+    }
+
     private void destroyInAppBrowserWebView() {
         stopInAppBrowserSkeletonAnimation();
         if (inAppBrowserWebView == null) {
             return;
+        }
+        if (inAppBrowserSheet != null) {
+            inAppBrowserSheet.removeView(inAppBrowserWebView);
         }
         inAppBrowserWebView.stopLoading();
         inAppBrowserWebView.destroy();
@@ -20137,7 +20053,17 @@ public class BaseLyricsActivity extends Activity implements
 
     private void openInAppBrowser(String url) {
         String safeUrl = url == null ? "" : url.trim();
-        if (safeUrl.isEmpty() || inAppBrowserPage == null || inAppBrowserWebView == null) {
+        if (safeUrl.isEmpty() || inAppBrowserPage == null) {
+            return;
+        }
+        if (inAppBrowserWebView == null && inAppBrowserSheet != null) {
+            inAppBrowserWebView = createInAppBrowserWebView();
+            inAppBrowserSheet.addView(inAppBrowserWebView, 0, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        }
+        if (inAppBrowserWebView == null) {
             return;
         }
         if (!InAppBrowserUrlPolicy.isAllowedInitialUrl(safeUrl, false)) {
@@ -20283,56 +20209,6 @@ public class BaseLyricsActivity extends Activity implements
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 ? insets.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top
                 : insets.getSystemWindowInsetTop();
-    }
-
-    private void injectInAppBrowserProfileCss(WebView view, String url) {
-        if (view == null || !isLyricsProfileUrl(url)) {
-            return;
-        }
-        String theme = isDeviceNightMode() ? "dark" : "light";
-        String css = ".login-btn,"
-                + ".credit[href*=\"github.com/ivLis-Studio/ivLyrics\"],"
-                + ".theme-toggle,"
-                + ".topbar .handle,"
-                + ".topbar .handle .dot{display:none!important;}"
-                + "html,body,.page,.shell,.profile,.tracks,.track,*{"
-                + "-webkit-user-select:none!important;"
-                + "user-select:none!important;"
-                + "-webkit-touch-callout:none!important;}"
-                + "img,a{"
-                + "-webkit-user-drag:none!important;"
-                + "user-drag:none!important;}"
-                + ".page{padding-bottom:28px!important;}";
-        String js = "(function(){"
-                + "var theme=" + JSONObject.quote(theme) + ";"
-                + "try{localStorage.setItem('ivlyrics_profile_theme',theme);}catch(error){}"
-                + "document.documentElement.dataset.theme=theme;"
-                + "document.documentElement.style.colorScheme=theme;"
-                + "var id='ivlyrics-android-profile-style';"
-                + "var old=document.getElementById(id);"
-                + "if(old){old.remove();}"
-                + "var style=document.createElement('style');"
-                + "style.id=id;"
-                + "style.textContent=" + JSONObject.quote(css) + ";"
-                + "(document.head||document.documentElement).appendChild(style);"
-                + "var block=function(event){event.preventDefault();return false;};"
-                + "document.addEventListener('contextmenu',block,true);"
-                + "document.addEventListener('selectstart',block,true);"
-                + "document.addEventListener('dragstart',block,true);"
-                + "document.oncontextmenu=function(){return false;};"
-                + "})();";
-        view.evaluateJavascript(js, null);
-    }
-
-    private boolean isLyricsProfileUrl(String url) {
-        try {
-            Uri uri = Uri.parse(url == null ? "" : url.trim());
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            String path = uri.getPath() == null ? "" : uri.getPath();
-            return "lyrics.ivl.is".equals(host) && path.startsWith("/@");
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     private FrameLayout buildInAppBrowserLoadingView() {
@@ -20772,38 +20648,8 @@ public class BaseLyricsActivity extends Activity implements
         if (normalizeBrowserUrl(safeUrl).equals(normalizeBrowserUrl(inAppBrowserInitialUrl))) {
             return false;
         }
-        if (isSameLyricsProfileNavigation(safeUrl, inAppBrowserInitialUrl)) {
-            return false;
-        }
         openExternalBrowserUrl(safeUrl);
         return true;
-    }
-
-    private boolean isSameLyricsProfileNavigation(String nextUrl, String initialUrl) {
-        String nextPath = lyricsProfilePath(nextUrl);
-        String initialPath = lyricsProfilePath(initialUrl);
-        return !nextPath.isEmpty() && nextPath.equals(initialPath);
-    }
-
-    private String lyricsProfilePath(String url) {
-        try {
-            Uri uri = Uri.parse(url == null ? "" : url.trim());
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            if (!("http".equals(scheme) || "https".equals(scheme)) || !"lyrics.ivl.is".equals(host)) {
-                return "";
-            }
-            String path = uri.getPath() == null ? "" : uri.getPath();
-            while (path.endsWith("/") && path.length() > 1) {
-                path = path.substring(0, path.length() - 1);
-            }
-            if (!path.startsWith("/@") || path.indexOf('/', 2) >= 0) {
-                return "";
-            }
-            return path;
-        } catch (Exception ignored) {
-            return "";
-        }
     }
 
     private String normalizeBrowserUrl(String url) {
@@ -21954,66 +21800,6 @@ public class BaseLyricsActivity extends Activity implements
 
     private interface ChoiceHandler {
         void onChoice(String code);
-    }
-
-    private static final class SupporterNameSpan extends ReplacementSpan {
-        private final CreatorSupportRepository.Presentation presentation;
-
-        SupporterNameSpan(CreatorSupportRepository.Presentation presentation) {
-            this.presentation = presentation;
-        }
-
-        @Override
-        public int getSize(
-                Paint paint,
-                CharSequence text,
-                int start,
-                int end,
-                Paint.FontMetricsInt fontMetrics
-        ) {
-            if (fontMetrics != null) {
-                paint.getFontMetricsInt(fontMetrics);
-            }
-            return Math.round(paint.measureText(text, start, end));
-        }
-
-        @Override
-        public void draw(
-                Canvas canvas,
-                CharSequence text,
-                int start,
-                int end,
-                float x,
-                int top,
-                int y,
-                int bottom,
-                Paint paint
-        ) {
-            Paint styledPaint = new Paint(paint);
-            float width = Math.max(1f, styledPaint.measureText(text, start, end));
-            if (presentation.usesGradient()) {
-                double radians = Math.toRadians(presentation.gradientAngle);
-                float directionX = (float) Math.sin(radians);
-                float directionY = (float) -Math.cos(radians);
-                float centerX = x + width / 2f;
-                float centerY = (top + bottom) / 2f;
-                float projection = Math.abs(directionX) * width / 2f
-                        + Math.abs(directionY) * Math.max(1f, bottom - top) / 2f;
-                styledPaint.setShader(new LinearGradient(
-                        centerX - directionX * projection,
-                        centerY - directionY * projection,
-                        centerX + directionX * projection,
-                        centerY + directionY * projection,
-                        Color.parseColor(presentation.gradientStartColor),
-                        Color.parseColor(presentation.gradientEndColor),
-                        Shader.TileMode.CLAMP
-                ));
-            } else {
-                styledPaint.setShader(null);
-                styledPaint.setColor(Color.parseColor(presentation.solidColor));
-            }
-            canvas.drawText(text, start, end, x, y, styledPaint);
-        }
     }
 
     private static final class ProviderAttributionView {

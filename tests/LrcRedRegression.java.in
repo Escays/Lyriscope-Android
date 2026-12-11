@@ -153,10 +153,10 @@ public final class LrcRedRegression {
         // Generating needs every source checked for karaoke lyrics first.
         Map<String, Object> providerFirst = new HashMap<>();
         providerFirst.put("prefer_lyrics_type_over_provider_order", false);
-        LyricsProviderSelectionPlan plan = LyricsProviderSelectionPlan.create(settings(providerFirst).snapshot(), Set.of());
+        LyricsProviderSelectionPlan plan = LyricsProviderSelectionPlan.create(settings(providerFirst).snapshot());
         check(plan.attempts.get(0).type.equals("karaoke") && plan.attempts.get(1).type.equals("karaoke"), "fallback forces type-first attempts");
         providerFirst.put("enabled_lrcred", false);
-        plan = LyricsProviderSelectionPlan.create(settings(providerFirst).snapshot(), Set.of());
+        plan = LyricsProviderSelectionPlan.create(settings(providerFirst).snapshot());
         check(plan.attempts.get(1).type.equals("synced"), "provider-first order remains without lrc.red");
 
         // Timing replaces line timing on the same text and keeps supplements.

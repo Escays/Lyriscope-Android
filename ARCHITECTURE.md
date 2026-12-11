@@ -9,7 +9,7 @@ rewrite source text during a build.
 | --- | --- | --- |
 | `shared` | Lyrics engine, providers, ivSync, shared UI/settings, fonts and resources | Android library |
 | `app` | Standalone launcher, application initialization, permissions and system components | `dev.lyriscope.core` |
-| `spotify-module` | Xposed hooks, native metadata, resource context, Spotify navigation and vertical sheet | `dev.lyriscope.spotify` |
+| `spotify-module` | Xposed hooks, native metadata, resource context, Spotify navigation and vertical sheet | `io.github.escays.lyriscope` |
 
 `BaseLyricsActivity` owns the shared page. The original standalone
 `dev.lyriscope.core.MainActivity` is a thin subclass, preserving the

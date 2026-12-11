@@ -35,6 +35,16 @@ final class SettingsPreviewView extends View {
         String backgroundModeLabel(String mode);
 
         boolean embedded();
+
+        /** Resolved per-track solid background (or gradient top) when solidSource follows cover art. */
+        default int previewSolidTopColor() {
+            return 0;
+        }
+
+        /** Resolved gradient bottom when solidSource uses Spotify's vertical lyrics gradient. */
+        default int previewSolidBottomColor() {
+            return 0;
+        }
     }
 
     private static final String TITLE = "夜空のうた";
@@ -127,8 +137,28 @@ final class SettingsPreviewView extends View {
         rect.set(left, top, right, bottom);
         fill.setShader(null);
         if (AiLyricsSettings.BACKGROUND_MODE_SOLID.equals(mode)) {
-            fill.setColor(parse(background.solidColor, 0xFF1E3A8A));
+            String solidSource = background == null
+                    ? AiLyricsSettings.SOLID_SOURCE_FIXED
+                    : AiLyricsSettings.normalizeSolidSource(background.solidSource);
+            int topColor = 0;
+            int bottomColor = 0;
+            if (AiLyricsSettings.SOLID_SOURCE_AUTO.equals(solidSource)
+                    || AiLyricsSettings.SOLID_SOURCE_SPOTIFY.equals(solidSource)) {
+                topColor = source.previewSolidTopColor();
+                bottomColor = source.previewSolidBottomColor();
+            }
+            if (topColor != 0) {
+                if (bottomColor != 0 && bottomColor != topColor) {
+                    fill.setShader(new LinearGradient(left, top, left, bottom,
+                            topColor, bottomColor, Shader.TileMode.CLAMP));
+                } else {
+                    fill.setColor(topColor);
+                }
+            } else {
+                fill.setColor(parse(background == null ? null : background.solidColor, 0xFF1E3A8A));
+            }
             canvas.drawRect(rect, fill);
+            fill.setShader(null);
             return;
         }
         if (AiLyricsSettings.BACKGROUND_MODE_BLUR_GRADIENT.equals(mode)) {

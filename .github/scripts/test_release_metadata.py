@@ -24,7 +24,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         os.chdir(self.directory.name)
         for project, package_name, version_name, version_code in (
             ("app", "dev.lyriscope.app", "1.3.6", 66),
-            ("spotify-module", "dev.lyriscope.spotify", "1.0.5", 6),
+            ("spotify-module", "io.github.escays.lyriscope", "1.0.5", 6),
         ):
             Path(project).mkdir()
             Path(project, "build.gradle").write_text(
@@ -71,7 +71,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         standalone, module = assets["standalone"], assets["spotify-module"]
         self.assertEqual("dev.lyriscope.app", standalone["packageName"])
         self.assertEqual(("1.3.6", 66), (standalone["versionName"], standalone["versionCode"]))
-        self.assertEqual("dev.lyriscope.spotify", module["packageName"])
+        self.assertEqual("io.github.escays.lyriscope", module["packageName"])
         self.assertEqual(("1.0.5", 6), (module["versionName"], module["versionCode"]))
         self.assertEqual("Lyriscope Module (LSPosed)", module["label"])
         self.assertNotIn("-release", module["name"].lower())
@@ -93,7 +93,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         self.use_shared_versions()
         assets = self.assets_by_product()
         for product, package in (("standalone", "dev.lyriscope.app"),
-                                 ("spotify-module", "dev.lyriscope.spotify")):
+                                 ("spotify-module", "io.github.escays.lyriscope")):
             with self.subTest(product=product):
                 self.assertEqual(package, assets[product]["packageName"])
                 self.assertEqual(("1.3.8", 68),
@@ -137,7 +137,7 @@ class ReleaseMetadataTest(unittest.TestCase):
                           if line.startswith(("lyriscopeVersionName=", "lyriscopeVersionCode=")))
         expected = (properties["lyriscopeVersionName"], int(properties["lyriscopeVersionCode"]))
         assets = self.assets_by_product()
-        self.assertEqual({"dev.lyriscope.app", "dev.lyriscope.spotify"},
+        self.assertEqual({"dev.lyriscope.app", "io.github.escays.lyriscope"},
                          {asset["packageName"] for asset in assets.values()})
         self.assertEqual({expected}, {(asset["versionName"], asset["versionCode"]) for asset in assets.values()})
 
@@ -219,12 +219,39 @@ class ReleaseMetadataTest(unittest.TestCase):
         self.assertEqual((module_version_name, module_version_code),
                          (products["spotify-module"]["versionName"], products["spotify-module"]["versionCode"]))
         self.assertEqual("dev.lyriscope.app", products["standalone"]["packageName"])
-        self.assertEqual("dev.lyriscope.spotify", products["spotify-module"]["packageName"])
+        self.assertEqual("io.github.escays.lyriscope", products["spotify-module"]["packageName"])
         notes = Path("release-metadata/release-notes.md").read_text(encoding="utf-8")
         self.assertIn("Spotify 的 LSPosed 模块", notes)
         self.assertIn("Spotify module for LSPosed", notes)
         self.assertIn(f"v{version_name} ({version_code})", notes)
         self.assertIn(f"v{module_version_name} ({module_version_code})", notes)
+        for payload in self.payloads.values():
+            self.assertIn(hashlib.sha256(payload).hexdigest(), notes)
+
+    def test_handwritten_release_notes_take_precedence_and_append_checksums(self):
+        self.use_shared_versions()
+        Path("docs").mkdir()
+        Path("docs/release-notes-v1.3.8.md").write_text(
+            "## 更新内容\n\n- 适配新版 Spotify\n", encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {"RELEASE_TAG": "v1.3.8"}, clear=True), \
+                mock.patch.multiple(release,
+                    resolve_commit=mock.Mock(return_value="b" * 40),
+                    previous_tag=mock.Mock(return_value="v1.3.7"),
+                    resolve_range_ref=mock.Mock(return_value="v1.3.8"),
+                    git_diff_stat=mock.Mock(return_value=""),
+                    release_commits=mock.Mock(return_value=[]),
+                    run_git=mock.Mock(side_effect=AssertionError("unexpected git invocation"))), \
+                mock.patch.object(release.urllib.request, "urlopen",
+                                  side_effect=AssertionError("network forbidden")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            release.main()
+
+        notes = Path("release-metadata/release-notes.md").read_text(encoding="utf-8")
+        self.assertIn("## 更新内容", notes)
+        self.assertIn("适配新版 Spotify", notes)
+        self.assertNotIn("整理了上个版本以来的", notes)
+        self.assertIn("/compare/v1.3.7...v1.3.8", notes)
         for payload in self.payloads.values():
             self.assertIn(hashlib.sha256(payload).hexdigest(), notes)
 

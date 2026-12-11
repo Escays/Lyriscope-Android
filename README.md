@@ -17,7 +17,7 @@ Spotify Android 原生歌词增强 LSPosed 模块：逐字卡拉 OK、双语译�
 | --- | --- |
 | **Android** | 8.0（API 26）及以上（Monet 取色需 Android 12+，AGSL GPU 流体背景需 Android 13+） |
 | **注入框架** | LSPosed（Xposed API 82+），作用域仅勾选 **Spotify** |
-| **Spotify 版本** | **9.2.0.2053**、9.1.80.2221、9.1.42.2058 |
+| **Spotify 版本** | **9.2.8.2987**、9.2.0.2053、9.1.80.2221、9.1.42.2058 |
 
 > Spotify 每次发版都会用 R8 重新混淆 `p.*` 类名，每个受支持版本均在 [`SpotifyMapping.java`](spotify-module/src/main/java/dev/lyriscope/spotify/SpotifyMapping.java) 中登记精确锚点。  
 > 建议关闭 Spotify 自动更新；升级后可在 **「设置 → 语言与地区」顶部的 Hook 健康诊断卡** 一眼确认当前宿主版本与各注入点状态。适配新版本流程见 [`spotify-module/ADAPTING.md`](spotify-module/ADAPTING.md)。

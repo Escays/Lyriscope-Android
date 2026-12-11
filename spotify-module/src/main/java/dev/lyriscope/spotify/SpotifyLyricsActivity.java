@@ -69,6 +69,9 @@ public final class SpotifyLyricsActivity extends BaseLyricsActivity {
     private void bindKaraokeToolbar() {
         KARAOKE.setListener((state, available, reason) -> {
             if (karaokeToolbar != null) karaokeToolbar.render(state, available, reason);
+            boolean immersive = state == SpotifyKaraokeController.State.LOW
+                    || state == SpotifyKaraokeController.State.HIGH;
+            setSingAlongImmersive(immersive);
         });
     }
 
@@ -76,6 +79,7 @@ public final class SpotifyLyricsActivity extends BaseLyricsActivity {
         if (karaokeOwner != this) return;
         KARAOKE.pause();
         KARAOKE.setListener(null);
+        setSingAlongImmersive(false);
         karaokeOwner = null;
     }
 

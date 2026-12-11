@@ -21,7 +21,7 @@ public final class ProviderTypeGateRegression {
                 map.put(provider.id, new LyricsProviderSettings.ProviderConfig(provider, false, false, true, false));
             }
         }
-        return new LyricsProviderSettings.Snapshot(order, map, false, true);
+        return new LyricsProviderSettings.Snapshot(order, map, true);
     }
 
     private static LyricsResult plain(String providerId, String label) {
@@ -48,7 +48,7 @@ public final class ProviderTypeGateRegression {
         // so the plain result wins even though the catalogue had line timing.
         var lrclibSyncedOff = config("lrclib", true, false, false, true);
         var lrclibOnly = snapshot(List.of("lrclib"), lrclibSyncedOff);
-        var plan = LyricsProviderSelectionPlan.create(lrclibOnly, Set.of("lrclib"));
+        var plan = LyricsProviderSelectionPlan.create(lrclibOnly);
         if (plan.attempts.stream().anyMatch(a -> LyricsProviderSettings.TYPE_SYNCED.equals(a.type)))
             throw new AssertionError("synced chip off must not be attempted");
         if (!LyricsProviderSettings.TYPE_SYNCED.equals(

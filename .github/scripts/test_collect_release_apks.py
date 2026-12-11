@@ -69,7 +69,7 @@ class ReleaseCollectionTest(unittest.TestCase):
             apk.write_bytes(b"fixture")
             with patch.object(collector, "output", return_value="no signer lines here"):
                 with self.assertRaisesRegex(RuntimeError, "No verified signing certificate"):
-                    collector.inspect_apk(apk, "dev.lyriscope.spotify", set(), "aapt", "apksigner")
+                    collector.inspect_apk(apk, "io.github.escays.lyriscope", set(), "aapt", "apksigner")
 
     def test_actual_apk_inspection_rejects_wrong_package_permissions_and_debuggable(self):
         with tempfile.TemporaryDirectory() as temp:

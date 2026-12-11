@@ -112,9 +112,7 @@ jobs:
           python3 tests/run_frame_layout_pool_regression.py
           python3 tests/run_render_idle_regression.py
           python3 tests/run_lyrics_metadata_cache_regression.py
-          python3 tests/run_sync_metadata_reporting_regression.py
           python3 tests/run_lrclib_playback_regression.py
-          python3 tests/run_sync_v6_regression.py
           python3 tests/run_lrcred_regression.py
           python3 tests/run_local_lyrics_regression.py
           python3 tests/run_local_lyrics_import_regression.py
@@ -247,6 +245,47 @@ jobs:
           else
             gh release create "${RELEASE_TAG}" release-apks/*.apk release-metadata/* \
               --target "${RELEASE_TARGET}" \
+              --title "Lyriscope ${RELEASE_TAG}" \
+              --notes-file release-metadata/release-notes.md \
+              "${args[@]}"
+          fi
+
+      - name: Sync Release to LSPosed Modules Repo
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+          RELEASE_TAG: ${{ steps.collect.outputs.release_tag }}
+          PRERELEASE: ${{ inputs.prerelease || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "::notice::XPOSED_REPO_TOKEN secret is not configured; skipping LSPosed Modules Repo sync."
+            exit 0
+          fi
+          TARGET_REPO="Xposed-Modules-Repo/io.github.escays.lyriscope"
+          VERSION_CODE="$(grep -E '^lyriscopeVersionCode=' gradle.properties | cut -d= -f2 | tr -d '\r ')"
+          VERSION_NAME="$(grep -E '^lyriscopeVersionName=' gradle.properties | cut -d= -f2 | tr -d '\r ')"
+          LSP_TAG="${VERSION_CODE}-${VERSION_NAME// /_}"
+          MODULE_APK="$(find release-apks -maxdepth 1 -type f -name 'Lyriscope-Module-*.apk' -print -quit)"
+          if [[ -z "${MODULE_APK}" ]]; then
+            echo "::error::No Lyriscope-Module-*.apk found in release-apks/"
+            exit 1
+          fi
+          args=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "${LSP_TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            gh release upload "${LSP_TAG}" "${MODULE_APK}" --repo "${TARGET_REPO}" --clobber
+            gh release edit "${LSP_TAG}" \
+              --repo "${TARGET_REPO}" \
+              --title "Lyriscope ${RELEASE_TAG}" \
+              --notes-file release-metadata/release-notes.md \
+              "${args[@]}"
+          else
+            gh release create "${LSP_TAG}" "${MODULE_APK}" \
+              --repo "${TARGET_REPO}" \
               --title "Lyriscope ${RELEASE_TAG}" \
               --notes-file release-metadata/release-notes.md \
               "${args[@]}"
