@@ -253,14 +253,14 @@ jobs:
       - name: Sync Release to LSPosed Modules Repo
         if: github.event_name != 'workflow_dispatch' || inputs.publish
         env:
-          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.LYRISCOPE_REPO_TOKEN || secrets.XPOSED_REPO_TOKEN }}
           RELEASE_TAG: ${{ steps.collect.outputs.release_tag }}
           PRERELEASE: ${{ inputs.prerelease || false }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ -z "${GH_TOKEN}" ]]; then
-            echo "::notice::XPOSED_REPO_TOKEN secret is not configured; skipping LSPosed Modules Repo sync."
+            echo "::notice::LYRISCOPE_REPO_TOKEN / XPOSED_REPO_TOKEN secret is not configured; skipping LSPosed Modules Repo sync."
             exit 0
           fi
           TARGET_REPO="Xposed-Modules-Repo/io.github.escays.lyriscope"
